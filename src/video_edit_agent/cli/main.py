@@ -569,9 +569,6 @@ def project_inspect(project_dir: Path = typer.Argument(..., exists=True, help="P
     console.print(paths.project_md.read_text(encoding="utf-8"))
 
 
-if __name__ == "__main__":
-    app()
-
 
 # ---- advanced explainer shot (v0.2.4) ------------------------------------------------------------------------
 
@@ -695,3 +692,7 @@ def advanced_approve(
         console.print(f"[red]{t('adv_err_preview_stale', lang)}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"{t('adv_approved', lang)} (revision {lk.revision})")
+
+
+if __name__ == "__main__":
+    app()
