@@ -1,0 +1,173 @@
+"""Turn an eligible candidate into a concrete `AdvancedShotSpec`.
+
+Nothing here is video specific: geometry comes from the measured face box, type size from StyleDNA, colours from
+the resolved brand (or neutral defaults), and every time from transcript word timing.
+"""
+from __future__ import annotations
+
+import colorsys
+
+from video_edit_agent.advanced.brand_input import BrandResolution
+from video_edit_agent.advanced.eligibility import Candidate
+from video_edit_agent.advanced.spec import (
+    ICON_NONE,
+    ICON_NUMBER,
+    AdvancedShotSpec,
+    MotionSpec,
+    Provenance,
+    Rect,
+    SpeakerLayout,
+    StyleTokens,
+    Typography,
+)
+from video_edit_agent.advanced.style_dna import StyleDNA, typography_to_px
+
+Box = tuple[float, float, float, float]
+
+# Motion character from StyleDNA -> (entry seconds, beat entrance seconds, easing name)
+_MOTION = {
+    "calm": (0.95, 0.60, "ease_in_out_cubic"),
+    "medium": (0.70, 0.42, "ease_in_out_cubic"),
+    "fast": (0.50, 0.28, "ease_out_cubic"),
+}
+_EASING = {"smooth": None, "snappy": "ease_out_cubic", "springy": "ease_out_back"}
+_RADIUS = {"sharp": 10, "soft": 30, "round": 52}
+
+SPEAKER_W = 0.45  # card width (share of canvas); the explainer takes the rest minus gutters
+GUTTER = 0.04
+CARD_Y, CARD_H = 0.13, 0.74
+
+
+def _hex_to_rgb(h: str) -> tuple[int, int, int]:
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _rgb_to_hex(rgb: tuple[float, float, float]) -> str:
+    return "#{:02X}{:02X}{:02X}".format(*(max(0, min(255, round(c))) for c in rgb))
+
+
+def _luma(h: str) -> float:
+    r, g, b = (c / 255 for c in _hex_to_rgb(h))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _shade(h: str, factor: float) -> str:
+    r, g, b = _hex_to_rgb(h)
+    return _rgb_to_hex((r * factor, g * factor, b * factor))
+
+
+def _mix(a: str, b: str, p: float) -> str:
+    ra, rb = _hex_to_rgb(a), _hex_to_rgb(b)
+    return _rgb_to_hex(tuple(x + (y - x) * p for x, y in zip(ra, rb)))
+
+
+def _is_vivid(h: str) -> bool:
+    r, g, b = (c / 255 for c in _hex_to_rgb(h))
+    _, s, v = colorsys.rgb_to_hsv(r, g, b)
+    return s > 0.35 and v > 0.45
+
+
+def style_tokens(brand: BrandResolution, dna: StyleDNA) -> StyleTokens:
+    """Colours: brand first; else the vivid colour measured in the approved references; else a neutral blue."""
+    c = brand.brand.colors
+    base = c.primary if _luma(c.primary) < 0.35 else "#0E1117"
+    if base.upper() in ("#111111", "#000000"):
+        base = "#10141C"  # a pure-black card reads as a hole; keep a hint of blue-grey
+    accent = c.accent or next((p for p in dna.palette if _is_vivid(p)), None) or "#4C9AFF"
+    if brand.brand.colors.accent is None and brand.source == "neutral" and dna.source != "refs":
+        accent = "#4C9AFF"
+    bg2 = _mix(base, "#FFFFFF", 0.09)
+    return StyleTokens(
+        background=base, background_2=bg2, text="#FFFFFF", muted=_mix("#FFFFFF", base, 0.35), accent=accent,
+        card_fill=_mix(base, "#FFFFFF", 0.14), card_radius_px=dna.card_radius_px or _RADIUS.get(dna.card_radius, 30),
+        card_border_px=0 if dna.borders_shadows in ("none", "shadow") else 3,
+        icon_style=ICON_NUMBER if dna.uses_icons else ICON_NONE, connector=dna.uses_diagrams,
+    )
+
+
+def face_safe_crop(
+    face: Box | None, src_size: tuple[int, int], card_aspect: float, headroom: float = 0.14,
+) -> tuple[float, float, float]:
+    """(crop_center_x, crop_center_y, zoom) of the source crop that fills a card of `card_aspect` (w/h).
+
+    The crop keeps the whole face with `headroom` of the crop height above the head; "deliberate scale" -- the
+    speaker is framed tighter (zoom up to 1.6x) so the face stays a readable head-and-shoulders, not a distant figure.
+    """
+    sw, sh = src_size
+    if face is None:
+        return 0.5, 0.5, 1.0
+    fx, fy, fw, fh = face
+    zoom = min(max(0.21 / max(fh, 1e-3), 1.0), 1.6)
+    crop_h = sh / zoom
+    crop_w = min(crop_h * card_aspect, sw)
+    crop_h = crop_w / card_aspect
+    zoom = sh / crop_h
+    cwn, chn = crop_w / sw, crop_h / sh
+    top = fy - headroom * chn
+    cy = min(max(top + chn / 2, chn / 2), 1 - chn / 2)
+    cx = min(max(fx + fw / 2, cwn / 2), 1 - cwn / 2)
+    return round(cx, 4), round(cy, 4), round(zoom, 3)
+
+
+def plan_shot(
+    cand: Candidate,
+    *,
+    dna: StyleDNA,
+    brand: BrandResolution,
+    face: Box | None,
+    src_size: tuple[int, int],
+    frame: tuple[int, int] = (1080, 1920),
+    fps: int = 30,
+    renderer: str = "pillow",
+    window_limit: tuple[float, float] | None = None,
+) -> AdvancedShotSpec:
+    W, H = frame
+    speaker_rect = Rect(x=round(1 - SPEAKER_W - 0.03, 4), y=CARD_Y, w=SPEAKER_W, h=CARD_H)
+    explainer = Rect(x=0.05, y=CARD_Y, w=round(speaker_rect.x - 0.05 - GUTTER, 4), h=CARD_H)
+    card_aspect = (speaker_rect.w * W) / (speaker_rect.h * H)
+    cx, cy, zoom = face_safe_crop(face, src_size, card_aspect)
+    tokens = style_tokens(brand, dna)
+    head_px, beat_px = typography_to_px(dna, H)
+    fam = brand.brand.typography.arabic or (brand.brand.fonts[0] if brand.brand.fonts else "")
+
+    entry_s, beat_enter, easing = _MOTION.get(dna.motion_speed, _MOTION["medium"])
+    easing = _EASING.get(dna.easing_character) or easing
+    lo = window_limit[0] if window_limit else 0.0
+    entry_start = max(lo, cand.start - entry_s - 0.15)
+    entry_end = entry_start + entry_s
+    last_end = cand.points[-1].end
+    exit_start = last_end + 0.55
+    exit_end = exit_start + entry_s
+    if window_limit:
+        exit_end = min(exit_end, window_limit[1])
+        exit_start = min(exit_start, exit_end - 0.4)
+    # the headline lands with the speaker move, never before the move has started
+    headline_start = max(entry_start + 0.2 * entry_s, cand.start - 0.35)
+
+    reasons = [
+        f"trigger:{cand.kind}", f"points:{len(cand.points)}", f"span:{cand.start:.1f}-{last_end:.1f}",
+        f"score:{cand.score:.2f}",
+    ]
+    return AdvancedShotSpec(
+        renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline, beats=cand.beats(),
+        layout=SpeakerLayout(
+            side="right", rect=speaker_rect, crop_center_x=cx, crop_center_y=cy, crop_zoom=zoom, face_box=face,
+            headroom=0.14, corner_radius_px=tokens.card_radius_px, border_px=0 if not tokens.card_border_px else 3,
+            shadow=dna.borders_shadows in ("shadow", "both"),
+        ),
+        explainer=explainer,
+        typography=Typography(font_family=fam, headline_px=head_px, beat_px=beat_px, weight="bold", align=dna.text_alignment),
+        style=tokens,
+        motion=MotionSpec(
+            entry_start=round(entry_start, 3), entry_end=round(entry_end, 3), exit_start=round(exit_start, 3),
+            exit_end=round(exit_end, 3), easing=easing, headline_start=round(headline_start, 3),
+            headline_enter_s=0.45, beat_enter_s=beat_enter,
+        ),
+        extra={"base_size": [src_size[0], src_size[1]]},
+        provenance=Provenance(
+            style_dna_id=dna.dna_id, style_source="approved_refs" if dna.source == "refs" else "neutral",
+            brand_name=brand.brand.name, brand_source=brand.source, reasons=reasons, trigger_kind=cand.kind,
+            trigger_score=cand.score,
+        ),
+    )

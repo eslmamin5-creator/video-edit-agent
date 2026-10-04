@@ -22,13 +22,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from video_edit_agent.advanced.spec import TREATMENT_TYPE as TREATMENT_ADVANCED
+from video_edit_agent.advanced.spec import AdvancedShotSpec
+
 LOCK_FILENAME = "locked_treatments.json"
 RENDERER_VERSION = "1.5.3"
 SCHEMA_VERSION = 1
 
 TREATMENT_HEADLINE = "lower_subject_semantic"
 TREATMENT_BEHIND = "behind_subject_text"
-LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND)
+LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND, TREATMENT_ADVANCED)
 
 APPROVED = "approved"
 PENDING = "pending_review"
@@ -137,6 +140,7 @@ class LockedTreatment(BaseModel):
     end: float
     headline: HeadlineRecipe | None = None
     behind: BehindSubjectRecipe | None = None
+    advanced: AdvancedShotSpec | None = None  # v0.2.4 `advanced_explainer_shot` recipe (omitted from JSON when unused)
     brand_tokens: dict[str, Any] = Field(default_factory=dict)
     renderer_version: str = RENDERER_VERSION
     locked_from_preview: bool = True
@@ -149,7 +153,9 @@ class LockedTreatment(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
     @property
-    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | None:
+    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | AdvancedShotSpec | None:
+        if self.treatment_type == TREATMENT_ADVANCED:
+            return self.advanced
         return self.headline if self.treatment_type == TREATMENT_HEADLINE else self.behind
 
     @property
@@ -193,6 +199,9 @@ def serialize(store: LockStore) -> str:
     data = ordered.model_dump(mode="json")
     if not data.get("history"):
         data.pop("history", None)  # a project that never revised keeps the exact bytes it always had
+    for entry in [*data.get("locks", []), *data.get("history", [])]:
+        if entry.get("advanced") is None:
+            entry.pop("advanced", None)  # v0.2.3 lock files stay byte-identical
     return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
@@ -325,6 +334,11 @@ def parse_revision(request: str) -> tuple[Operation, float] | None:
 def apply_revision(store: LockStore, treatment_id: str, request: str, *, frame_height: int = 1920, frame_width: int = 1080) -> LockedTreatment:
     """Applies one revision request to the treatment's draft recipe. The result is `pending_review`: render a new
     micro-preview from it, then `approve_from_preview` (or `reject`)."""
+    current = store.get(treatment_id)
+    if current is not None and current.treatment_type == TREATMENT_ADVANCED:
+        from video_edit_agent.advanced.revision import apply_advanced_revision
+
+        return apply_advanced_revision(store, treatment_id, request)
     parsed = parse_revision(request)
     if parsed is None:
         raise ValueError(f"unrecognised revision request: {request!r}")
@@ -400,6 +414,11 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
     if r is None:
         problems.append("locked recipe is missing for its treatment type")
         return problems
+    if isinstance(r, AdvancedShotSpec):
+        problems += _validate_advanced(r, lock, total_duration)
+        if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
+            problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+        return problems
     if r.font_px <= 0:
         problems.append("locked font size is not positive")
     if isinstance(r, HeadlineRecipe):
@@ -424,6 +443,27 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
             problems.append("locked text bounds leave the frame")
     if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
         problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+    return problems
+
+
+def _validate_advanced(spec: AdvancedShotSpec, lock: LockedTreatment, total_duration: float | None) -> list[str]:
+    problems: list[str] = []
+    m = spec.motion
+    if not (m.entry_start < m.entry_end <= m.exit_start < m.exit_end):
+        problems.append(f"motion timing {m.entry_start}/{m.entry_end}/{m.exit_start}/{m.exit_end} is not ordered")
+    if not spec.headline.strip():
+        problems.append("locked headline is empty")
+    if not 1 <= len(spec.beats) <= 4 or any(not b.text.strip() for b in spec.beats):
+        problems.append("locked supporting points must be 1-4 non-empty beats")
+    if spec.typography.headline_px <= 0 or spec.typography.beat_px <= 0:
+        problems.append("locked font size is not positive")
+    for name, r in (("speaker", spec.layout.rect), ("explainer", spec.explainer)):
+        if r.w <= 0 or r.h <= 0 or r.x < 0 or r.y < 0 or r.right > 1.0001 or r.bottom > 1.0001:
+            problems.append(f"locked {name} region leaves the frame")
+    if spec.explainer.right > spec.layout.rect.x + 1e-6:
+        problems.append("explainer region overlaps the speaker")
+    if total_duration is not None and m.exit_end > total_duration + 0.05:
+        problems.append(f"locked shot ends at {m.exit_end} after the timeline ({total_duration:.2f}s)")
     return problems
 
 
@@ -466,6 +506,13 @@ def shift_lock(lock: LockedTreatment, offset: float) -> LockedTreatment:
 
     out = lock.model_copy(deep=True)
     out.start, out.end = sh(lock.start), sh(lock.end)
+    a = out.advanced
+    if a is not None:
+        m = a.motion
+        for f in ("entry_start", "entry_end", "exit_start", "exit_end", "headline_start"):
+            setattr(m, f, sh(getattr(m, f)))
+        for b in a.beats:
+            b.anchor_start, b.anchor_end = sh(b.anchor_start), sh(b.anchor_end)
     h = out.headline
     if h is not None:
         h.fade_in, h.fade_out = (sh(h.fade_in[0]), sh(h.fade_in[1])), (sh(h.fade_out[0]), sh(h.fade_out[1]))
@@ -513,6 +560,7 @@ def locks_for_render(review_dir: Path, *, total_duration: float | None = None, f
 
 __all__ = [
     "APPROVED",
+    "TREATMENT_ADVANCED",
     "FIDELITY_ERROR_CODE",
     "INVALIDATED",
     "LOCK_FILENAME",
