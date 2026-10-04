@@ -223,7 +223,8 @@ def test_17_motion_graphics_stay_off():
 def test_18_locks_only_add_headline_and_behind_specs(preview):
     spec = lt.behind_subject_spec(_approved(_behind_lock(), preview).get(BID))
     assert spec.kind == AnimationKind.BEHIND_TEXT
-    assert set(lt.LOCKABLE_TREATMENTS) == {"lower_subject_semantic", "behind_subject_text"}
+    # v0.2.4 adds exactly one more lockable type (the advanced explainer shot); the two original ones are unchanged
+    assert set(lt.LOCKABLE_TREATMENTS) == {"lower_subject_semantic", "behind_subject_text", "advanced_explainer_shot"}
     text = inspect.getsource(lt).lower()
     assert "sfx" not in text and "broll" not in text
 
