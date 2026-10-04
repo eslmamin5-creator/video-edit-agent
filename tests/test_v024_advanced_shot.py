@@ -285,6 +285,22 @@ def test_13_hyperframes_optional(monkeypatch, tmp_path: Path):
     assert registry.select(None).name == "pillow"
 
 
+# ---- 13b. HyperFrames composition contract + project-local runtime paths ------------------------------------------
+def test_13b_hyperframes_contract_and_paths(world, monkeypatch, tmp_path: Path):
+    from video_edit_agent.advanced.renderers import hyperframes_renderer as hfr
+
+    spec = lt.load_locks(world["review"]).get(world["tid"]).advanced
+    html = hfr._composition(spec, [{"h": [1.0, 0.0], "b": [[1.0, 0.0, 1]] * len(spec.beats)}], None)
+    assert 'data-composition-id="main"' in html and 'window.__timelines["main"]' in html
+    assert 'id="bg"' in html and "linear-gradient" in html  # opaque background is its own painted element
+    gs = tmp_path / "gsap.min.js"
+    gs.write_text("//", encoding="utf-8")
+    monkeypatch.setenv("VEA_GSAP_PATH", str(gs))
+    assert hfr._gsap_path() == gs
+    monkeypatch.setenv("VEA_HF_CACHE", str(tmp_path / "cache"))
+    assert hfr._npm_cache(tmp_path) == tmp_path / "cache"
+
+
 # ---- 14. no refs still works -------------------------------------------------------------------------------------
 @requires_ffmpeg
 def test_14_no_refs_still_works(world):
