@@ -10,6 +10,7 @@ tied to the reference fingerprint, so changing `refs/` invalidates it.
 """
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -198,7 +199,7 @@ def _motion_profile(frames: list[np.ndarray], step: float) -> dict[str, float]:
     if len(frames) < 3:
         return {}
     diffs = []
-    for a, b in zip(frames, frames[1:], strict=False):
+    for a, b in itertools.pairwise(frames):
         sa, sb = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), cv2.cvtColor(b, cv2.COLOR_RGB2GRAY)
         diffs.append(float(np.abs(sa.astype(np.int16) - sb.astype(np.int16)).mean()) / 255.0)
     d = np.asarray(diffs)
@@ -225,14 +226,14 @@ def extract_style_dna(inv: RefsInventory) -> StyleDNA:
     for p in inv.videos:
         try:
             fr, step, _dur = _read_frames_video(p)
-        except Exception:  # noqa: BLE001 - one unreadable clip never blocks the rest
+        except Exception:  # noqa: BLE001, S112 - one unreadable clip never blocks the rest
             continue
         motion_frames += fr[::3]
         profiles.append(_motion_profile(fr, step))
     for p in inv.gifs:
         try:
             fr, step, _dur = _read_frames_gif(p)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112
             continue
         motion_frames += fr[::3]
         profiles.append(_motion_profile(fr, step))

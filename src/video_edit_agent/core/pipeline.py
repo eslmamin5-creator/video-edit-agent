@@ -163,6 +163,11 @@ def _verify_approved_treatments(
 
     report: dict = {}
     for lk in locked:
+        if lk.treatment_type == locks.TREATMENT_ADVANCED:
+            from video_edit_agent.advanced import workflow as adv_workflow
+
+            report[lk.treatment_id] = adv_workflow.verify_lock_replay(lk, final=final, final_offset=final_offset)
+            continue
         frames_ok = Path(lk.locked_preview_path).parent.name == "micro_previews" and Path(lk.locked_preview_path).name.startswith("headline_")
         rep_ = fid.verify_locked_render(
             lk, ass_path=ass_path if lk.headline else None, edl=edl if lk.headline else None,
@@ -199,6 +204,27 @@ def _verify_approved_treatments(
 
         (review_dir / "fidelity_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     return report
+
+
+def _advanced_shot_overlays(shots: list[locks.LockedTreatment], edl: EDL, workdir: Path) -> list[Overlay]:
+    """Full-frame overlays for approved advanced shots. A shot that cannot be reproduced (missing backend, render
+    error) fails the run with a fidelity error: it is never silently dropped or re-rendered with another look."""
+    from video_edit_agent.advanced import workflow as adv_workflow
+    from video_edit_agent.advanced.renderers.base import RendererUnavailable
+
+    out: list[Overlay] = []
+    for lk in shots:
+        assert lk.advanced is not None
+        clip = workdir / f"{lk.treatment_id}.mp4"
+        try:
+            adv_workflow.render_shot_clip(lk.advanced, edl, clip, workdir / lk.treatment_id, strict_renderer=True)
+        except RendererUnavailable as exc:
+            raise locks.LockedTreatmentFidelityError(lk.treatment_id, [f"locked renderer unavailable: {exc}"]) from exc
+        except Exception as exc:
+            raise locks.LockedTreatmentFidelityError(lk.treatment_id, [f"advanced shot render failed: {exc}"]) from exc
+        s, e = lk.advanced.window
+        out.append(Overlay(path=clip, start=s, end=e, x="0", y="0"))
+    return out
 
 
 def _merged_text_treatments(approval: ReviewApprovalState, hook_review: TextTreatmentReview | None) -> list[TextTreatmentReview]:
@@ -417,6 +443,7 @@ def run_pipeline(
     render_locks = locks.locks_for_render(review_dir, total_duration=edl.total_duration, frame_size=(edl.width, edl.height))
     locked_headline = next((lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_HEADLINE), None)
     locked_behind = [lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_BEHIND]
+    locked_advanced = [lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_ADVANCED]
     behind_subject_windows = [
         (s.timeline_start, s.timeline_end)
         for s in existing_slots
@@ -514,6 +541,9 @@ def run_pipeline(
     # final.mp4 instead of only `broll_plan.json` (Baseline Recovery
     # Milestone item 1).
     overlays: list[Overlay] = broll_items_to_overlays(broll_items)
+    if locked_advanced and not plan_only:
+        # v0.2.4: an approved advanced shot is replayed from its locked recipe (same function as its preview).
+        overlays.extend(_advanced_shot_overlays(locked_advanced, edl, paths.cache_dir / "advanced"))
     if enable_motion:
         progress("motion")
         try:

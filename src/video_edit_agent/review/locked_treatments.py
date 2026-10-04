@@ -560,12 +560,12 @@ def locks_for_render(review_dir: Path, *, total_duration: float | None = None, f
 
 __all__ = [
     "APPROVED",
-    "TREATMENT_ADVANCED",
     "FIDELITY_ERROR_CODE",
     "INVALIDATED",
     "LOCK_FILENAME",
     "PENDING",
     "REJECTED",
+    "TREATMENT_ADVANCED",
     "BehindSubjectRecipe",
     "HeadlineRecipe",
     "LockStore",

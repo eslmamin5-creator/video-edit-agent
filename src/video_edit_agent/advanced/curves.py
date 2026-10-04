@@ -11,7 +11,7 @@ from video_edit_agent.advanced.spec import AdvancedShotSpec, Beat
 
 
 def _clamp01(x: float) -> float:
-    return 0.0 if x <= 0.0 else 1.0 if x >= 1.0 else x
+    return 0.0 if x <= 0.0 else min(1.0, x)
 
 
 def ease_in_out_cubic(x: float) -> float:

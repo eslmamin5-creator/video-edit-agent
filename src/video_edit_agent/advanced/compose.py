@@ -64,8 +64,8 @@ class ShotCompositor:
         bw, bh = lerp(W, crw, p), lerp(H, crh, p)
         radius = round(lerp(0, spec.layout.corner_radius_px, p))
         # speaker pixels: crop of the base frame resized into the (animated) card
-        sx0, sy0 = int(round(bx)), int(round(by))
-        sx1, sy1 = min(int(round(bx + bw)), W), min(int(round(by + bh)), H)
+        sx0, sy0 = round(bx), round(by)
+        sx1, sy1 = min(round(bx + bw), W), min(round(by + bh), H)
         patch = base[sy0:sy1, sx0:sx1]
         patch = cv2.resize(patch, (rw, rh), interpolation=cv2.INTER_AREA if patch.shape[1] > rw else cv2.INTER_LINEAR)
         mask = self._mask(rw, rh, radius) if radius > 0 else None

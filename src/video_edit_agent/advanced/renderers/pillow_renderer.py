@@ -143,8 +143,8 @@ class PillowRenderer(AdvancedShotRenderer):
             beats.append((variants[0], variants[1], ex, y))
             centers.append((ex + (card_w - pad - badge_d // 2 if spec.rtl else pad + badge_d // 2), y + ch // 2))
             y += ch + gap
-        return dict(W=W, H=H, ex=ex, ey=ey, ew=ew, head=head, y_head=y_head, bar_h=bar_h, beats=beats,
-                    centers=centers, accent=accent_c, muted=muted_c, badge_d=badge_d)
+        return {"W": W, "H": H, "ex": ex, "ey": ey, "ew": ew, "head": head, "y_head": y_head, "bar_h": bar_h, "beats": beats,
+                "centers": centers, "accent": accent_c, "muted": muted_c, "badge_d": badge_d}
 
     def _background(self, spec: AdvancedShotSpec) -> Image.Image:
         W, H = spec.frame
@@ -176,7 +176,7 @@ class PillowRenderer(AdvancedShotRenderer):
                 for j in range(len(L["centers"]) - 1):
                     a_next = states[j + 1][0]
                     if a_next > 0.02:
-                        (x1, y1), (x2, y2) = L["centers"][j], L["centers"][j + 1]
+                        (x1, y1), (_x2, y2) = L["centers"][j], L["centers"][j + 1]
                         y_end = y1 + (y2 - y1) * a_next
                         d.line((x1, y1 + L["badge_d"] // 2, x1, y_end - L["badge_d"] // 2), fill=L["muted"], width=4)
             for (idle, active, bx, by), (alpha, slide, act) in zip(L["beats"], states, strict=True):

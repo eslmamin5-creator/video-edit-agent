@@ -39,6 +39,9 @@ app.add_typer(setup_cli.app, name="setup")
 brand_app = typer.Typer(help="Manage Brand Profiles.")
 app.add_typer(brand_app, name="brand")
 
+advanced_app = typer.Typer(help="Advanced explainer shot (preview first, then lock).")
+app.add_typer(advanced_app, name="advanced")
+
 project_app = typer.Typer(help="Inspect project state.")
 app.add_typer(project_app, name="project")
 
@@ -568,3 +571,127 @@ def project_inspect(project_dir: Path = typer.Argument(..., exists=True, help="P
 
 if __name__ == "__main__":
     app()
+
+
+# ---- advanced explainer shot (v0.2.4) ------------------------------------------------------------------------
+
+
+def _advanced_context(video: Path):
+    """(paths, review_dir, edl, transcript) of an already-planned project, or a clear message."""
+    from video_edit_agent.editorial import edl as edl_io
+    from video_edit_agent.transcription.router import load_transcript
+
+    paths = ProjectPaths.for_source(video)
+    review_dir = paths.edit_dir / "review"
+    if not paths.edl_json.exists() or not paths.transcript_unified.exists():
+        console.print(f"[red]{t('adv_err_no_project', _lang())}[/red]")
+        raise typer.Exit(code=1)
+    return paths, review_dir, edl_io.load(paths.edl_json), load_transcript(paths.transcript_unified)
+
+
+@advanced_app.command("style")
+def advanced_style(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    approve_it: bool = typer.Option(False, "--approve", help="Approve the shown reading."),
+    change: str | None = typer.Option(None, "--change", help="Change the reading in your own words, e.g. أهدى."),
+):
+    """Show how the optional refs/ folder was understood. It must be approved before the first shot is built."""
+    from video_edit_agent.advanced import style_dna as sdna
+
+    paths = ProjectPaths.for_source(video)
+    review_dir = paths.edit_dir / "review"
+    lang = _lang()
+    dna = sdna.resolve_style(paths.root, review_dir)
+    if change:
+        dna = sdna.revise_style(dna, change)
+    if approve_it:
+        dna = sdna.approve(review_dir, dna)
+    else:
+        sdna.save_style(review_dir, dna)
+    console.print(sdna.describe(dna, lang))
+    console.print("OK" if dna.approved or not sdna.needs_approval(dna) else t("adv_err_style_approval", lang))
+
+
+@advanced_app.command("propose")
+def advanced_propose(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    brand: str | None = typer.Option(None, "--brand", help="Brand name (otherwise brand/ folder, else neutral)."),
+    renderer: str = typer.Option("hyperframes", "--renderer", help="Preferred backend; falls back automatically."),
+    pick: int = typer.Option(0, "--pick", help="Use the next-best moment (0 = best)."),
+):
+    """Find the best moment, explain why, and render a micro-preview. Nothing is locked until you approve."""
+    from video_edit_agent.advanced import workflow as wf
+
+    paths, review_dir, edl, transcript = _advanced_context(video)
+    lang = _lang()
+    try:
+        prop = wf.propose(paths.root, review_dir, edl, transcript, brand_name=brand, renderer=renderer, pick=pick)
+    except wf.StyleApprovalRequired as exc:
+        from video_edit_agent.advanced import style_dna as sdna
+
+        console.print(sdna.describe(exc.dna, lang))
+        console.print(f"[yellow]{t('adv_err_style_approval', lang)}[/yellow]  (videoedit advanced style {video} --approve)")
+        raise typer.Exit(code=1) from exc
+    except wf.NoEligibleMoment as exc:
+        console.print(t("adv_err_no_moment", lang))
+        for r in exc.rejections:
+            console.print(f"  - {r.code} {r.detail}")
+        raise typer.Exit(code=0) from exc
+    console.print(t("adv_proposed", lang, headline=prop.lock.text))
+    for line in prop.reasons:
+        console.print(f"  {line}")
+    out = wf.render_preview(review_dir, prop.lock, edl)
+    console.print(t("adv_preview_ready", lang, path=out))
+    console.print(f"  (id: {prop.lock.treatment_id})")
+
+
+@advanced_app.command("revise")
+def advanced_revise(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    request: str = typer.Argument(..., help="What to change, e.g. كبر العنوان."),
+    treatment: str | None = typer.Option(None, "--id", help="Shot id (default: the only advanced shot)."),
+):
+    """Change the shot in your own words; the old approval stops counting and a new preview is rendered."""
+    from video_edit_agent.advanced import workflow as wf
+    from video_edit_agent.review import locked_treatments as locks
+
+    _, review_dir, edl, _ = _advanced_context(video)
+    lang = _lang()
+    shots = [lk for lk in locks.load_locks(review_dir).locks if lk.treatment_type == locks.TREATMENT_ADVANCED]
+    if treatment is None and shots:
+        treatment = shots[0].treatment_id
+    if treatment is None:
+        console.print(f"[red]{t('adv_err_not_found', lang)}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        draft = wf.revise(review_dir, treatment, request)
+    except ValueError as exc:
+        console.print(f"[red]{t('adv_err_unrecognised', lang)}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(t("adv_revised", lang, note=draft.notes[-1] if draft.notes else ""))
+    console.print(t("adv_preview_ready", lang, path=wf.render_preview(review_dir, draft, edl)))
+
+
+@advanced_app.command("approve")
+def advanced_approve(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    treatment: str | None = typer.Option(None, "--id", help="Shot id (default: the only advanced shot)."),
+):
+    """Lock the shot exactly as its current preview shows it."""
+    from video_edit_agent.advanced import workflow as wf
+    from video_edit_agent.review import locked_treatments as locks
+
+    paths = ProjectPaths.for_source(video)
+    review_dir = paths.edit_dir / "review"
+    lang = _lang()
+    shots = [lk for lk in locks.load_locks(review_dir).locks if lk.treatment_type == locks.TREATMENT_ADVANCED]
+    treatment = treatment or (shots[0].treatment_id if shots else None)
+    if treatment is None:
+        console.print(f"[red]{t('adv_err_not_found', lang)}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        lk = wf.approve(review_dir, treatment)
+    except (ValueError, KeyError) as exc:
+        console.print(f"[red]{t('adv_err_preview_stale', lang)}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"{t('adv_approved', lang)} (revision {lk.revision})")
