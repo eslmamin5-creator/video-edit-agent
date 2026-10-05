@@ -52,6 +52,11 @@ class StyleDNA(BaseModel):
     uses_icons: bool = True
     uses_diagrams: bool = True
     uses_fullscreen_transitions: bool = False
+    # multi-state extensions: generic, derived from the fields above, and marked "derived"/"default" in `evidence`
+    state_density: float = 4.2  # visual states per 10 s of explainer
+    state_cadence: str = "steady"  # steady | accelerating
+    depth_progression: str = "deepening"  # flat | deepening (layers recede further as the sequence advances)
+    transition_continuity: str = "continuous"  # continuous | cut
     palette: list[str] = Field(default_factory=list)
     evidence: dict[str, str] = Field(default_factory=dict)  # field -> "measured" | "default"
     approved: bool = False
@@ -288,6 +293,12 @@ def extract_style_dna(inv: RefsInventory) -> StyleDNA:
         dna.notes.append("still references only: motion character left at the neutral default")
     dna.card_radius_px = {"sharp": 8, "soft": 30, "round": 56}[dna.card_radius]
     dna.speaker_graphic_balance = 0.44 if dna.composition_density == "dense" else 0.5 if dna.composition_density == "airy" else 0.46
+    if profiles:
+        dna.state_density = round(10.0 / max(dna.avg_state_seconds, 0.5), 2)
+        dna.transition_continuity = "cut" if dna.uses_fullscreen_transitions else "continuous"
+        ev.update({"state_density": "derived", "transition_continuity": "derived"})
+    dna.depth_progression = "deepening" if dna.depth == "layered" else "flat"
+    ev["depth_progression"] = "derived"
     dna.evidence = ev
     return dna
 

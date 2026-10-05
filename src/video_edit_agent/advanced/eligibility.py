@@ -11,6 +11,7 @@ transcript text itself is never altered.
 """
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, field
 
@@ -23,6 +24,7 @@ KIND_OPTIONS = "parallel_options"
 KIND_CAUSE_EFFECT = "cause_effect"
 KIND_DEFINITION = "definition"
 KIND_CONTRAST = "contrast_comparison"
+KIND_MULTI_STATE = "multi_state_sequence"
 
 MIN_POINTS, MAX_POINTS = 2, 4
 MAX_WINDOW_S = 30.0
@@ -36,6 +38,15 @@ MATERIAL_LOW_CONFIDENCE = 0.5  # a word below this must be verified before it is
 MIN_CONTRAST_SPAN_S, MAX_CONTRAST_SPAN_S = 2.5, 9.0
 MAX_SIDE_WORDS = 7
 MAX_CLAUSE_GAP_S = 1.2
+# multi_state_sequence: three consecutive beats of one spoken sequence, each becoming one visual state
+MS_BEATS = 3
+MS_MIN_BEAT_S, MS_MAX_BEAT_S = 1.5, 6.0
+MS_MIN_TOTAL_S, MS_MAX_TOTAL_S, MS_TARGET_TOTAL_S = 4.5, 20.0, 12.0
+MS_MIN_CONTENT_WORDS = 3
+MS_MIN_MARKER_GAP_S = 1.5
+MS_MAX_BEAT_GAP_S = 2.0  # silence allowed between the end of one beat and the next marker
+MS_TAIL_MIN_CONTENT = 4  # a resolve connective only ends the last beat after this many content words
+LABEL_VERIFY_BELOW = 0.8  # a derived label built from a word below this is flagged for verification
 
 _TASHKEEL = re.compile(r"[ً-ْٰـ]")
 _PUNCT = re.compile(r"[^\w]+", re.UNICODE)
@@ -63,6 +74,9 @@ _LABEL_NOUNS = {"نقطه", "خطوه", "سبب", "مرحله", "point", "step",
 _PROCESS_START = {"الاول", "اولا", "first", "firstly", "البدايه"}
 _PROCESS_NEXT = {"بعدين", "بعدها", "ثم", "وبعدها", "وبعدين", "then", "next", "after"}
 _PROCESS_LAST = {"واخيرا", "اخيرا", "finally", "lastly"}
+# continuation connectives that open the next beat of a spoken sequence ("ويبقى ...", "وبعدين ...", "then ...")
+_SEQ_CONNECT = {"ويبقي", "وبعدين", "بعدين", "وبعدها", "بعدها", "ثم", "وثم", "وكمان", "كمان", "وكذلك", "also", "then", "next",
+                "additionally", "afterwards"} | _PROCESS_LAST
 _CONDITIONALS = {"لو", "اذا", "ولو", "واذا", "if", "when", "كان"}
 _CAUSE = {"عشان", "علشان", "لان", "بسبب", "because", "since"}
 _DEFINE_PAIRS = {("عباره", "عن"), ("معناه", ""), ("means", "that"), ("stands", "for")}
@@ -110,6 +124,7 @@ class Candidate:
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     uncertain: list[dict] = field(default_factory=list)  # materially low-confidence words inside the span
+    extra: dict = field(default_factory=dict)  # kind-specific provenance (multi_state_sequence: per-state label records)
 
     @property
     def needs_verification(self) -> bool:
@@ -442,6 +457,249 @@ def _contrast_candidates(toks: list[_Tok]) -> list[Candidate | Rejection]:
     return results
 
 
+# ---- multi_state_sequence -----------------------------------------------------------------------------------------
+# Three consecutive beats of ONE spoken sequence ("first X ... and then Y ... and then Z"). Generic: nothing here knows
+# a topic, a phrase or a clip. A beat starts at an ordinal / sequence connective, ends where the next beat starts (the
+# last beat also ends before a trailing "because ..." resolve), and must carry enough spoken content and time to be a
+# visual state of its own. Anything weaker fails closed with a reason code.
+
+_LABEL_PREP = re.compile(r"^[وف]?(?:[بك]ال|لل)(?P<rest>\S{2,})$")
+_LABEL_DEF = re.compile(r"^[وف]?ال(?P<rest>\S{2,})$")
+_LABEL_PREFIX = re.compile(r"^[وف]?(?:[بك]ال|لل|ال)")
+
+
+@dataclass
+class _Marker:
+    k: int  # token index
+    kind: str  # ordinal | sequence
+
+
+def _clean(word: str) -> str:
+    return _PUNCT.sub("", word.strip())
+
+
+def _ms_markers(toks: list[_Tok]) -> list[_Marker]:
+    out: list[_Marker] = []
+    for k, t in enumerate(toks):
+        nxt = toks[k + 1].norm if k + 1 < len(toks) else ""
+        kind = None
+        if t.norm in _ORDINALS or (t.norm, nxt) in _ORDINAL_PAIRS or t.norm in _PROCESS_START or t.norm in _NUMBER_WORDS and (nxt in _LABEL_NOUNS or (k > 0 and toks[k - 1].norm in _LABEL_NOUNS)):
+            kind = "ordinal"
+        elif t.norm in _SEQ_CONNECT or t.norm in _PROCESS_NEXT:
+            kind = "sequence"
+        if kind is None:
+            continue
+        if out and t.word.start - toks[out[-1].k].word.start < MS_MIN_MARKER_GAP_S:
+            continue  # "وبعدين بعدين": one marker, not two beats
+        out.append(_Marker(k, kind))
+    return out
+
+
+def _content_norms(span: list[_Tok]) -> list[str]:
+    return [t.norm for t in span if t.norm not in _STOP_EDGE | _FILLERS | _INTERJ and len(t.norm) > 1]
+
+
+def _bare_noun(nx: _Tok, head: _Tok) -> bool:
+    """A following word that can continue a noun phrase: adjacent, no conjunction/possessive-style clitic, not a stop
+    or connective, and not materially uncertain."""
+    nraw = _clean(nx.word.word)
+    return (
+        nx.seg == head.seg and nx.word.start - head.word.end < 0.3 and len(nx.norm) > 2
+        and nx.norm not in _STOP_EDGE | _FILLERS | _INTERJ | _CAUSE | _PIVOT_STRONG | _PIVOT_WEAK
+        and not nraw.startswith(("و", "ف")) and _LABEL_PREFIX.match(nraw) is None
+        and nx.word.confidence >= MATERIAL_LOW_CONFIDENCE
+    )
+
+
+def _ms_derive_label(beat: list[_Tok], skip: set[str]) -> dict:
+    """The on-screen label of a beat, derived WITHOUT altering the speech: the first clitic-prefixed noun
+    ("بالريسيرش", "للسوق") loses its preposition clitic and keeps its article; a bare following noun may continue the
+    phrase (max 2 words). The source word and the transform are recorded; with no such noun the label is the verbatim
+    words and is flagged for verification."""
+    for pattern in (_LABEL_PREP, _LABEL_DEF):
+        for n, t in enumerate(beat):
+            raw = _clean(t.word.word)
+            m = pattern.match(raw)
+            if m is None or t.norm in skip:
+                continue
+            label = "ال" + m.group("rest")
+            transform = "strip_preposition_clitic" if pattern is _LABEL_PREP else "strip_conjunction"
+            if raw == label:
+                transform = "verbatim"
+            words = [t]
+            if n + 1 < len(beat) and _bare_noun(beat[n + 1], t):
+                label += " " + _clean(beat[n + 1].word.word)
+                words.append(beat[n + 1])
+            return {"label": label, "label_source": "derived", "source_words": [_clean(w.word.word) for w in words],
+                    "transform": transform, "confidence": round(min(w.word.confidence for w in words), 3)}
+    content = [t for t in beat if t.norm not in skip | _STOP_EDGE | _FILLERS | _INTERJ and len(t.norm) > 1][:2]
+    words = content or beat[:2]
+    return {"label": " ".join(_clean(w.word.word) for w in words), "label_source": "verbatim",
+            "source_words": [_clean(w.word.word) for w in words], "transform": "none",
+            "confidence": round(min(w.word.confidence for w in words), 3)}
+
+
+def _ms_beat_end(toks: list[_Tok], first: int, limit: int, last_beat: bool) -> tuple[int, int | None]:
+    """(index of the beat's last token, index where a trimmed resolve begins or None)."""
+    stop = limit
+    tail: int | None = None
+    if last_beat:
+        seg = toks[first].seg
+        content = 0
+        j = first + 1
+        while j < limit:
+            t = toks[j]
+            if t.seg != seg and t.word.start - toks[j - 1].word.end > MAX_CLAUSE_GAP_S:
+                stop = j
+                break
+            if t.norm in _CAUSE and content >= MS_TAIL_MIN_CONTENT:
+                stop, tail = j, j
+                break
+            if t.word.end - toks[first].word.start > MS_MAX_BEAT_S:
+                stop = j
+                break
+            if t.norm not in _STOP_EDGE | _FILLERS | _INTERJ:
+                content += 1
+            if t.word.word.rstrip().endswith(_TERMINAL):
+                stop = j + 1
+                break
+            j += 1
+    return stop - 1, tail
+
+
+def _ms_window(toks: list[_Tok], marks: list[_Marker], verified: dict[int, str]) -> Candidate | Rejection:
+    """One candidate from exactly `MS_BEATS` consecutive markers."""
+    bounds: list[tuple[int, int]] = []
+    tail_i: int | None = None
+    for n, mk in enumerate(marks):
+        last = n == len(marks) - 1
+        limit = len(toks) if last else marks[n + 1].k
+        end, tail = _ms_beat_end(toks, mk.k, limit, last)
+        bounds.append((mk.k, end))
+        tail_i = tail if tail is not None else tail_i
+    first_t, last_t = toks[bounds[0][0]], toks[bounds[-1][1]]
+    total = last_t.word.end - first_t.word.start
+    at = first_t.word.start
+    for n, (s, e) in enumerate(bounds):
+        dur = toks[e].word.end - toks[s].word.start
+        if dur < MS_MIN_BEAT_S:
+            return Rejection("too_short", f"{KIND_MULTI_STATE}: beat {n + 1} is {dur:.1f}s", at, last_t.word.end)
+        if dur > MS_MAX_BEAT_S:
+            return Rejection("too_long", f"{KIND_MULTI_STATE}: beat {n + 1} is {dur:.1f}s", at, last_t.word.end)
+        if len(_content_norms(toks[s + 1:e + 1])) < MS_MIN_CONTENT_WORDS:
+            return Rejection("weak_structure", f"{KIND_MULTI_STATE}: beat {n + 1} carries too little speech", at, last_t.word.end)
+        if n + 1 < len(bounds) and toks[bounds[n + 1][0]].word.start - toks[e].word.end > MS_MAX_BEAT_GAP_S:
+            return Rejection("weak_structure", f"{KIND_MULTI_STATE}: gap before beat {n + 2}", at, last_t.word.end)
+    if total < MS_MIN_TOTAL_S:
+        return Rejection("too_short", f"{KIND_MULTI_STATE}: {total:.1f}s", at, last_t.word.end)
+    if total > MS_MAX_TOTAL_S:
+        return Rejection("too_long", f"{KIND_MULTI_STATE}: {total:.1f}s", at, last_t.word.end)
+
+    conns = [toks[m.k].norm for m in marks]
+    bodies = [set(_content_norms(toks[s + 1:e + 1])) for s, e in bounds]
+    frame_pairs = sum(1 for x, y in itertools.pairwise(bodies) if len(x & y) >= 2)
+    repeated = max((conns.count(c) for c in set(conns)), default=0)
+    ordinal_start = marks[0].kind == "ordinal"
+    if not (ordinal_start or repeated >= MS_BEATS or conns[-1] in _PROCESS_LAST or frame_pairs >= 1):
+        return Rejection("weak_structure", f"{KIND_MULTI_STATE}: markers without a parallel structure", at, last_t.word.end)
+    a_i, b_i = bounds[0][0], bounds[-1][1]
+    conf, dens = _confidence(toks, a_i, b_i), _density(toks, a_i, b_i)
+    if conf < MIN_WORD_CONFIDENCE:
+        return Rejection("low_asr_confidence", f"{KIND_MULTI_STATE}: conf {conf:.2f}", at, last_t.word.end)
+    if dens < MIN_WORDS_PER_SECOND:
+        return Rejection("sparse_speech", f"{KIND_MULTI_STATE}: {dens:.2f} words/s", at, last_t.word.end)
+
+    skip: set[str] = set()
+    for x, y in itertools.pairwise(bodies):
+        skip |= x & y  # a repeated frame ("عندنا دراسة كاملة") is never a label
+    points: list[Point] = []
+    meta: list[dict] = []
+    warnings: list[str] = []
+    for n, (s, e) in enumerate(bounds):
+        info = _ms_derive_label(toks[s + 1:e + 1], skip)
+        if n in verified:
+            info = {**info, "label": verified[n], "label_source": "user_verified", "transform": "user_override"}
+        info.update(marker=toks[s].word.word.strip(), marker_kind=marks[n].kind, start=round(toks[s].word.start, 3),
+                    end=round(toks[e].word.end, 3))
+        if info["label_source"] == "derived" and info["confidence"] < LABEL_VERIFY_BELOW:
+            warnings.append(f"label_below_{LABEL_VERIFY_BELOW}:state{n + 1}:{info['confidence']}")
+        if info["label_source"] == "verbatim":
+            warnings.append(f"label_unverified:state{n + 1}")
+        meta.append(info)
+        points.append(Point(info["label"], [t.word for t in toks[s:e + 1]], s, e))
+    if total > MS_TARGET_TOTAL_S:
+        warnings.append(f"long_for_short_shot:{total:.1f}s")
+    reasons = ["multi_state_sequence", f"points={MS_BEATS}"] + (["ordinal_start"] if ordinal_start else []) + (
+        ["repeated_connective"] if repeated >= 2 else []) + (["repeated_frame"] if frame_pairs else [])
+    score = min(0.95, 0.66 + 0.08 * ordinal_start + 0.05 * (repeated >= 2) + 0.06 * min(frame_pairs, 1) + 0.12 * (conf - 0.5))
+    extra: dict = {"states": meta, "total_s": round(total, 3)}
+    if tail_i is not None:
+        te = tail_i
+        while te + 1 < len(toks) and toks[te + 1].seg == toks[tail_i].seg and not toks[te].word.word.rstrip().endswith(_TERMINAL):
+            te += 1
+        extra["tail_resolve"] = {"start": round(toks[tail_i].word.start, 3), "end": round(toks[te].word.end, 3),
+                                 "text": " ".join(t.word.word.strip() for t in toks[tail_i:te + 1]), "used": False}
+    return Candidate(
+        kind=KIND_MULTI_STATE, start=first_t.word.start, end=last_t.word.end, headline="", headline_words=[], points=points,
+        score=round(score, 3), reasons=reasons, warnings=warnings, extra=extra,
+    )
+
+
+def _multi_state_candidates(toks: list[_Tok], verified: dict[int, str] | None = None) -> list[Candidate | Rejection]:
+    marks = _ms_markers(toks)
+    if len(marks) < MS_BEATS:
+        if len(marks) == 2:
+            return [Rejection("too_few_points", f"{KIND_MULTI_STATE}: 2 beats, {MS_BEATS} states needed",
+                              toks[marks[0].k].word.start, toks[marks[1].k].word.end)]
+        return []
+    results: list[Candidate | Rejection] = []
+    for i in range(len(marks) - MS_BEATS + 1):
+        run = marks[i:i + MS_BEATS]
+        if any(toks[b.k].word.start - toks[a.k].word.start > MS_MAX_BEAT_S + MS_MAX_BEAT_GAP_S for a, b in itertools.pairwise(run)):
+            continue
+        r = _ms_window(toks, run, verified or {})
+        nxt = marks[i + MS_BEATS] if len(marks) > i + MS_BEATS else None
+        if isinstance(r, Candidate) and nxt is not None and (
+                toks[nxt.k].word.start - toks[run[-1].k].word.start <= MS_MAX_BEAT_S + MS_MAX_BEAT_GAP_S):
+            r.warnings.append(f"trimmed_to_{MS_BEATS}_beats")
+        results.append(r)
+    if not results:
+        results.append(Rejection("weak_structure", f"{KIND_MULTI_STATE}: markers are not consecutive"))
+    return results
+
+
+def find_multi_state(
+    transcript: Transcript, *, window: tuple[float, float] | None = None, verified_labels: dict[int, str] | None = None,
+    max_candidates: int = 3, min_spacing_s: float = 8.0,
+) -> EligibilityResult:
+    """Ranked, non-overlapping `multi_state_sequence` candidates (or rejections; fail closed). `verified_labels` maps a
+    state index to a label the user has verified (it replaces the derived label and is recorded as user_verified)."""
+    toks = _tokens(transcript)
+    if window is not None:
+        toks = [t for t in toks if window[0] - 1e-6 <= t.word.start and t.word.end <= window[1] + 1e-6]
+        for n, t in enumerate(toks):
+            t.i = n
+    result = EligibilityResult()
+    if len(toks) < 8:
+        result.rejections.append(Rejection("no_speech", "not enough timed words"))
+        return result
+    found = _multi_state_candidates(toks, verified_labels)
+    cands = sorted((f for f in found if isinstance(f, Candidate)), key=lambda c: (-c.score, c.start))
+    taken: list[Candidate] = []
+    for c in cands:
+        if any(c.start < o.end + min_spacing_s and o.start < c.end + min_spacing_s for o in taken):
+            continue
+        taken.append(c)
+        if len(taken) >= max_candidates:
+            break
+    _annotate_uncertainty(taken)
+    result.candidates = taken
+    result.rejections = [f for f in found if isinstance(f, Rejection)]
+    if not result.candidates and not result.rejections:
+        result.rejections.append(Rejection("no_structure", "no three-beat spoken sequence"))
+    return result
+
+
 def _annotate_uncertainty(cands: list[Candidate]) -> None:
     for c in cands:
         words = [*c.headline_words, *[w for p in c.points for w in p.words]]
@@ -455,6 +713,7 @@ def _annotate_uncertainty(cands: list[Candidate]) -> None:
 
 def find_candidates(
     transcript: Transcript, *, window: tuple[float, float] | None = None, max_candidates: int = 3, min_spacing_s: float = 20.0,
+    include_multi_state: bool = False,
 ) -> EligibilityResult:
     """Ranked, non-overlapping candidates, or an empty list with rejection reasons (fail closed)."""
     toks = _tokens(transcript)
@@ -479,6 +738,8 @@ def find_candidates(
     found += _pair_candidates(KIND_CAUSE_EFFECT, toks, m["cause"], 0.58, 1)
     found += _pair_candidates(KIND_DEFINITION, toks, m["define"], 0.58, 2)
     found += _contrast_candidates(toks)
+    if include_multi_state:
+        found += _multi_state_candidates(toks)
 
     cands = sorted((f for f in found if isinstance(f, Candidate)), key=lambda c: (-c.score, c.start))
     taken: list[Candidate] = []

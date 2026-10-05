@@ -18,6 +18,7 @@ from video_edit_agent.advanced.curves import (
     frame_count,
     lerp,
     smoothstep,
+    speaker_geom,
     speaker_progress,
 )
 from video_edit_agent.advanced.pipes import FrameEncoder, decode_frames
@@ -55,22 +56,44 @@ class ShotCompositor:
             self._mask_cache[key] = (np.asarray(m.resize((w, h), Image.LANCZOS), dtype=np.float32) / 255.0)[..., None]
         return self._mask_cache[key]
 
+    def _crop_rect(self, card_w: float, card_h: float, cx: float, cy: float, zoom: float) -> tuple[float, float, float, float]:
+        W, H = self.W, self.H
+        z = max(zoom, 1e-3)
+        crop_h = H / z
+        crop_w = crop_h * (card_w / card_h)
+        if crop_w > W:
+            crop_w, crop_h = W, W / (card_w / card_h)
+        x0 = min(max(cx * W - crop_w / 2, 0), W - crop_w)
+        y0 = min(max(cy * H - crop_h / 2, 0), H - crop_h)
+        return x0, y0, crop_w, crop_h
+
     def frame(self, base: np.ndarray, layer: np.ndarray, t: float) -> np.ndarray:
         spec = self.spec
         p = speaker_progress(spec, t)
         if p <= 1e-4:
             return base
+        if spec.states:
+            gx, gy, gw, gh, gcx, gcy, gz = speaker_geom(spec, t)
+            card = (round(gx * self.W), round(gy * self.H), round(gw * self.W), round(gh * self.H))
+            return self._draw(base, layer, p, card, self._crop_rect(card[2], card[3], gcx, gcy, gz), 0.0)
+        q = 0.0  # semantic pivot: the panel makes a very small counter-move as focus passes to the second layer
+        if len(spec.beats) >= 2:
+            q = smoothstep((t - (beat_start(spec, spec.beats[1]) - 0.1)) / 0.7)
+        return self._draw(base, layer, p, self.card, self.crop, q)
+
+    def _draw(
+        self, base: np.ndarray, layer: np.ndarray, p: float, card: tuple[int, int, int, int],
+        crop: tuple[float, float, float, float], q: float,
+    ) -> np.ndarray:
+        spec = self.spec
         W, H = self.W, self.H
         # one continuous reframe: the speaker rect shrinks from the full frame into the card and the background layer
         # shows only outside it, so the full-frame speaker and the small card are never visible together
         out = layer.astype(np.float32)
-        cx, cy, cw, ch = self.card
-        q = 0.0  # semantic pivot: the panel makes a very small counter-move as focus passes to the second layer
-        if len(spec.beats) >= 2:
-            q = smoothstep((t - (beat_start(spec, spec.beats[1]) - 0.1)) / 0.7)
+        cx, cy, cw, ch = card
         rx, ry = round(lerp(0, cx, p) + 7 * q * p), round(lerp(0, cy, p) - 9 * q * p)
         rw, rh = max(round(lerp(W, cw, p)), 2), max(round(lerp(H, ch, p)), 2)
-        x0, y0, crw, crh = self.crop
+        x0, y0, crw, crh = crop
         bx, by = lerp(0, x0, p), lerp(0, y0, p)
         bw, bh = lerp(W, crw, p), lerp(H, crh, p)
         radius = round(lerp(0, spec.layout.corner_radius_px, p))

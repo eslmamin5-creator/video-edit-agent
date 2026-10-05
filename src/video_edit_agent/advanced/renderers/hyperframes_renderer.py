@@ -20,10 +20,24 @@ from pathlib import Path
 
 import numpy as np
 
-from video_edit_agent.advanced.curves import beat_state, frame_count, headline_state
+from video_edit_agent.advanced.curves import (
+    ELEMENT_FIELDS,
+    MARK_FIELDS,
+    background_shift,
+    beat_state,
+    element_frame,
+    explainer_geom,
+    frame_count,
+    headline_state,
+    mark_frame,
+)
 from video_edit_agent.advanced.fonts import resolve_font
 from video_edit_agent.advanced.renderers.base import AdvancedShotRenderer, RendererUnavailable
-from video_edit_agent.advanced.spec import COMPOSITION_LAYERS, AdvancedShotSpec
+from video_edit_agent.advanced.spec import (
+    COMPOSITION_LAYERS,
+    COMPOSITION_MULTI_STATE,
+    AdvancedShotSpec,
+)
 
 GSAP_ENV = "VEA_GSAP_PATH"  # explicit path to a local gsap.min.js
 _VENDORED = Path(__file__).parent / "assets" / "gsap.min.js"
@@ -62,6 +76,8 @@ def _composition(spec: AdvancedShotSpec, states: list[dict], font_name: str | No
     Every frame's state comes from `advanced.curves` (shared with the Pillow backend and the compositor) and is baked
     into the timeline as per-frame sets, so seeking is exact and the speaker move and the beats stay in lock-step.
     """
+    if spec.states:
+        return _multi_state_composition(spec, states, font_name)
     if spec.extra.get("composition") == COMPOSITION_LAYERS:
         return _layers_composition(spec, states, font_name)
     W, H = spec.frame
@@ -233,6 +249,139 @@ window.__timelines["main"]=tl;
 </script></body></html>"""
 
 
+def _multi_state_frame(spec: AdvancedShotSpec, t: float) -> dict:
+    """One output frame, read ONLY from the persisted states (never re-planned)."""
+    return {
+        "e": [[round(v[f], 4) for f in ELEMENT_FIELDS] for v in element_frame(spec, t)],
+        "m": [[round(v[f], 4) for f in MARK_FIELDS] for v in mark_frame(spec, t)],
+        "x": [round(v, 5) for v in explainer_geom(spec, t)],
+        "g": round(background_shift(spec, t), 4),
+    }
+
+
+_ART = {
+    # abstract, unlabelled graphics per form (no text, no values): a search lens, a radial system, a wide field
+    "focus": (
+        '<svg class="art" viewBox="0 0 100 80"><circle cx="46" cy="36" r="27" class="rg"/><circle cx="46" cy="36" r="17" class="rg f"/>'
+        '<circle cx="46" cy="36" r="6" class="ac"/><path d="M66 56 L84 74" class="hd"/><path d="M46 3 V12 M46 60 V69 M13 36 H22 M70 36 H79" class="tk"/></svg>'
+    ),
+    "system": (
+        '<svg class="art" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet"><circle cx="50" cy="52" r="40" class="rg dash"/>'
+        '<circle cx="50" cy="52" r="27" class="rg"/><circle cx="50" cy="52" r="14" class="rg f"/><circle cx="50" cy="52" r="4.5" class="ac"/>'
+        '<path d="M50 6 V16 M50 88 V98 M4 52 H14 M86 52 H96" class="tk"/></svg>'
+    ),
+    "context": (
+        '<svg class="art wide" viewBox="0 0 100 100" preserveAspectRatio="none"><ellipse cx="50" cy="50" rx="46" ry="46" class="rg"/>'
+        '<ellipse cx="50" cy="50" rx="33" ry="33" class="rg dash"/><ellipse cx="50" cy="50" rx="19" ry="19" class="rg"/>'
+        '<path d="M0 50 H100 M50 0 V100" class="tk"/></svg>'
+    ),
+}
+_FORM_Z = {"context": 1, "system": 20, "focus": 30}
+
+
+def _multi_state_composition(spec: AdvancedShotSpec, frames: list[dict], font_name: str | None) -> str:
+    """Multi-state composition: a focused -> detailed -> broad progression, one paused GSAP timeline, values baked per frame.
+
+    Three surface FORMS (compact focus node, audience-style system, wide context field) share one stage. A transition
+    moves/rescales the same surfaces (earlier states nest smaller and recede in depth), grows the explainer region,
+    and carries the abstract, unlabelled marks (with hairline connectors) from the system's core into an arc and then
+    into the nested system. Everything comes from the persisted states via `advanced.curves`; nothing is re-planned.
+    """
+    if spec.extra.get("composition") != COMPOSITION_MULTI_STATE:
+        raise RendererUnavailable("multi-state spec without composition=multi_state")
+    W, H = spec.frame
+    st, ty = spec.style, spec.typography
+    dur = len(frames) / spec.fps
+    first = spec.states[0]
+    ex, ey, ew, eh = (round(first.explainer.x * W), round(first.explainer.y * H),
+                      round(first.explainer.w * W), round(first.explainer.h * H))
+    dark = _mix_hex(st.background, "#000000", 0.90)
+    by_ref = {s.index: s for s in spec.states}
+    r = st.card_radius_px
+    layers, dims = [], []
+    for e in first.elements:
+        s = by_ref[e.ref]
+        ref_w = e.w * s.explainer.w * W  # the surface's width in the state where it is the active one
+        fs = round(min(ty.beat_px * 2.0, ref_w * 0.62 / max(len(s.label) * 0.5, 1)))
+        layers.append(
+            f'<div class="layer {e.form}" id="L{e.ref}"><div class="plate p1"></div><div class="face">{_ART[e.form]}'
+            f'<i class="bar" id="B{e.ref}"></i><span class="t" style="font-size:{fs}px">{html.escape(s.label)}</span></div></div>'
+        )
+        dims.append([e.w, e.h, _FORM_Z[e.form]])
+    marks = "".join(
+        f'<div class="mk{" a" if k == 0 else ""}" id="K{k}"><i></i></div>' for k in range(len(first.marks))
+    )
+    sys_idx = next((j for j, e in enumerate(first.elements) if e.form == "system"), -1)
+    n = len(first.elements)
+    links = "".join(f'<line id="C{j}" class="cn"/>' for j in range(n - 1))
+    mlines = "".join(f'<line id="N{k}" class="cn"/>' for k in range(len(first.marks)))
+    mk_d = round(W * 0.12)
+    family = "'VEAShotFont'," if font_name else ""
+    return f"""<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><meta name="viewport" content="width={W}, height={H}"/>
+<script src="gsap.min.js"></script>
+<style>
+{_css_font(Path(font_name) if font_name else None)}
+html,body{{margin:0;background:{dark};font-family:{family}Tahoma,'Segoe UI',Arial,sans-serif;font-weight:700;}}
+#root{{position:relative;width:{W}px;height:{H}px;overflow:hidden;}}
+#bg{{position:absolute;inset:0;background:linear-gradient(172deg,{_mix_hex(st.background, "#000000", 0.80)},{dark} 55%,#020106);}}
+#glow{{position:absolute;left:0;width:{W}px;height:{round(H * 0.40)}px;top:{round(H * 0.28)}px;background:radial-gradient(ellipse 55% 50% at 36% 50%,{st.secondary}3d,transparent 72%);}}
+#vig{{position:absolute;inset:0;background:radial-gradient(ellipse 95% 80% at 50% 50%,transparent 55%,rgba(0,0,0,.55));}}
+#stage{{position:absolute;left:{ex}px;top:{ey}px;width:{ew}px;height:{eh}px;perspective:1200px;}}
+#cnv{{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;z-index:5;}}
+.cn{{stroke:{st.secondary};stroke-width:2;stroke-dasharray:3 9;stroke-linecap:round;opacity:0;}}
+.layer{{position:absolute;left:50%;top:50%;transform-style:preserve-3d;opacity:0;}}
+.plate,.face{{position:absolute;inset:0;border-radius:{r}px;box-sizing:border-box;}}
+.plate{{border:2px solid {st.secondary}80;background:{st.secondary}12;}}
+.p1{{transform:translate(14px,18px);opacity:.55;}}
+.face{{display:flex;flex-direction:column;align-items:stretch;overflow:hidden;padding:5% 6%;
+ background:linear-gradient(135deg,rgba(255,255,255,.20),rgba(255,255,255,.05) 60%,rgba(126,76,252,.10));border:2px solid {st.secondary}cc;}}
+.system .face{{flex-direction:column-reverse;}}
+.context .face{{background:radial-gradient(circle,rgba(255,255,255,.16) 2px,transparent 2.5px) 0 0/44px 44px,linear-gradient(135deg,rgba(255,255,255,.07),rgba(126,76,252,.07));padding:4%;}}
+.context .face .t{{align-self:flex-start;}}
+.art{{flex:1;min-height:0;width:100%;}}
+.art.wide{{position:absolute;inset:0;width:100%;height:100%;opacity:.5;}}
+.rg{{fill:none;stroke:{st.text};stroke-opacity:.5;stroke-width:1.6;vector-effect:non-scaling-stroke;}}
+.rg.f{{stroke:{st.secondary};stroke-opacity:1;stroke-width:2;}}
+.dash{{stroke-dasharray:2 5;}}
+.ac{{fill:{st.accent};}}
+.hd{{stroke:{st.accent};stroke-width:3.4;stroke-linecap:round;fill:none;}}
+.tk{{stroke:{st.text};stroke-opacity:.35;stroke-width:1.4;fill:none;vector-effect:non-scaling-stroke;}}
+.t{{position:relative;z-index:1;color:{st.text};line-height:1.2;letter-spacing:0;word-spacing:normal;text-align:right;text-rendering:geometricPrecision;}}
+.bar{{position:absolute;top:12%;bottom:12%;right:0;width:7px;background:{st.accent};transform:scaleY(0);border-radius:3px;}}
+.mk{{position:absolute;left:50%;top:50%;width:{mk_d}px;height:{mk_d}px;border-radius:50%;z-index:25;opacity:0;box-sizing:border-box;
+ border:2px solid {st.secondary};background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.28),{st.secondary}33 70%);display:grid;place-items:center;}}
+.mk i{{display:block;width:26%;height:26%;border-radius:50%;background:{st.secondary};}}
+.mk.a{{border-color:{st.accent};}}.mk.a i{{background:{st.accent};}}
+</style></head><body>
+<div id="root" data-composition-id="main" data-width="{W}" data-height="{H}" data-start="0" data-duration="{dur:.3f}">
+<div id="bg"></div><div id="glow"></div><div id="vig"></div><div id="stage">{"".join(layers)}
+<svg id="cnv">{links}{mlines}</svg>{marks}</div></div>
+<script>
+const S={json.dumps(frames)};const fps={spec.fps};const DIM={json.dumps(dims)};const SYS={sys_idx};const NL={n};
+const SEC={json.dumps(st.secondary)},WHITE="rgba(255,255,255,";
+window.__timelines=window.__timelines||{{}};
+const tl=gsap.timeline({{paused:true}});
+S.forEach((s,i)=>{{const t=i/fps;const sw=s.x[2]*{W},sh=s.x[3]*{H};
+ tl.set("#stage",{{left:s.x[0]*{W},top:s.x[1]*{H},width:sw,height:sh}},t);
+ tl.set("#glow",{{y:(s.g-0.5)*{round(H * 0.12)},opacity:0.55+0.45*s.g,scaleY:0.85+0.35*s.g}},t);
+ const C=[];
+ s.e.forEach((v,j)=>{{const d=DIM[j];C.push([sw/2+v[2]*sw,sh/2+v[3]*sh,v[0],v[1]]);
+  tl.set("#L"+j,{{opacity:v[0],scale:v[1],x:v[2]*sw,y:v[3]*sh,xPercent:-50,yPercent:-50,width:d[0]*sw,height:d[1]*sh,z:v[4],rotationY:v[5],transformPerspective:1200,
+   zIndex:d[2],filter:"blur("+v[6].toFixed(2)+"px)"}},t);
+  tl.set("#B"+j,{{scaleY:v[7]}},t);
+  tl.set("#L"+j+" .face",{{borderColor:WHITE+(0.14+0.5*v[7]).toFixed(2)+")",boxShadow:"0 "+Math.round(18*v[7])+"px "+Math.round(20+40*v[7])+"px "+SEC+Math.round(10+70*v[7]).toString(16).padStart(2,"0")}},t);}});
+ for(let j=0;j<NL-1;j++){{const a=C[j],b=C[j+1];
+  tl.set("#C"+j,{{attr:{{x1:a[0],y1:a[1],x2:b[0],y2:b[1]}},opacity:0.55*Math.min(a[2],b[2])}},t);}}
+ s.m.forEach((m,k)=>{{const cx=sw/2+m[0]*sw,cy=sh/2+m[1]*sh;
+  tl.set("#K"+k,{{x:m[0]*sw,y:m[1]*sh,xPercent:-50,yPercent:-50,scale:m[2],opacity:m[3]}},t);
+  const c=SYS>=0?C[SYS]:[sw/2,sh/2,0,1];
+  tl.set("#N"+k,{{attr:{{x1:c[0],y1:c[1],x2:cx,y2:cy}},opacity:0.7*m[3]*Math.min(1,c[2])}},t);}});}});
+tl.set("#root",{{}},{dur:.3f});
+window.__timelines["main"]=tl;
+</script></body></html>"""
+
+
 class HyperFramesRenderer(AdvancedShotRenderer):
     name = "hyperframes"
     optional = True
@@ -257,6 +406,9 @@ class HyperFramesRenderer(AdvancedShotRenderer):
         states = []
         for i in range(frame_count(spec)):
             t = t0 + i / spec.fps
+            if spec.states:
+                states.append(_multi_state_frame(spec, t))
+                continue
             ha, hs = headline_state(spec, t)
             states.append({"h": [round(ha, 4), round(hs, 4)],
                            "b": [[round(a, 4), round(s, 4), int(act >= 0.5)] for a, s, act in (beat_state(spec, b, t) for b in spec.beats)]})

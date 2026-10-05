@@ -156,6 +156,8 @@ class PillowRenderer(AdvancedShotRenderer):
     # ------------------------------------------------------------------ frames
 
     def layer_frames(self, spec: AdvancedShotSpec, workdir: Path) -> Iterator[np.ndarray]:
+        if spec.states:
+            raise RendererUnavailable("multi-state shots render only with the strict HyperFrames backend (no Pillow approximation)")
         L = self._build(spec)
         bg = self._background(spec)
         t0 = spec.window[0]

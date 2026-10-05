@@ -18,6 +18,13 @@ ICON_NONE = "none"
 
 COMPOSITION_LIST = "list"  # headline + stacked beat cards (enumerations, processes, ...)
 COMPOSITION_LAYERS = "layers"  # one active glass layer at a time, no headline (contrasts)
+COMPOSITION_MULTI_STATE = "multi_state"  # N spoken beats = N persisted visual states (see `AdvancedVisualState`)
+
+ROLE_ACTIVE, ROLE_PREVIOUS, ROLE_UPCOMING = "active", "previous", "upcoming"
+ELEMENT_ROLES = (ROLE_ACTIVE, ROLE_PREVIOUS, ROLE_UPCOMING)
+TRANSITIONS = ("rise", "unfold", "zoom_out", "depth_push")
+ELEMENT_FORMS = ("focus", "system", "context")
+SPEAKER_MODES = ("beside", "inset")
 
 
 class Rect(BaseModel):
@@ -110,6 +117,65 @@ class MotionSpec(BaseModel):
     intensity: float = 1.0  # "calmer motion" scales travel distances
 
 
+class StateElement(BaseModel):
+    """One layer of the explainer inside one state. EVERY field is required and persisted: a multi-state replay never
+    reconstructs a missing value (the lock validator and the model both fail closed). Geometry is relative to the
+    state's explainer rect (dx/dy as a share of its width/height)."""
+
+    ref: int  # index of the beat this layer illustrates
+    role: str  # active | previous | upcoming
+    form: str  # focus | system | context: the spatial scale of the surface (compact node / audience-style system / wide field)
+    w: float  # natural surface size as a share of the explainer rect (constant across states; `scale` does the nesting)
+    h: float
+    opacity: float
+    scale: float
+    dx: float
+    dy: float
+    depth: float  # z, in px of perspective depth (negative = further back)
+    rot_y: float  # card tilt, degrees
+    blur_px: float
+    emphasis: float  # 0..1 accent/pulse weight of the layer
+
+
+class StateMark(BaseModel):
+    """One abstract, unlabelled subordinate mark (a "dimension" of the system) in one state. Centre-relative to the
+    explainer rect (share of its width/height); the same marks exist in every state so they travel between states."""
+
+    dx: float
+    dy: float
+    scale: float
+    opacity: float
+
+
+class StateSpeaker(BaseModel):
+    mode: str  # beside (own region, never overlaps the explainer) | inset (a card inside the explainer field)
+    rect: Rect  # the speaker card in this state
+    crop_center_x: float
+    crop_center_y: float
+    crop_zoom: float
+
+
+class AdvancedVisualState(BaseModel):
+    """One semantic state of a multi-state shot, anchored to one spoken beat. Timing is timeline seconds."""
+
+    index: int
+    label: str  # the on-screen text of the active layer
+    label_source: str  # derived | verbatim | user_verified
+    label_source_words: list[str]  # the spoken words the label comes from (provenance; never silently corrected)
+    label_transform: str
+    start: float  # the beat's first spoken word
+    end: float  # the beat's last spoken word
+    enter_s: float  # duration of the transition INTO this state
+    transition_in: str  # rise | depth_push
+    rise_dy: float  # first state only: how far below its rest position the layers start (share of the explainer height)
+    explainer: Rect
+    speaker: StateSpeaker
+    elements: list[StateElement]
+    marks: list[StateMark]  # abstract, unlabelled subordinate marks (the same count in every state; [] = none)
+    detail_labels: list[str]  # filled only with user-verified wording; empty = abstract marks
+    background_shift: float  # 0..1 background light response in this state
+
+
 class Provenance(BaseModel):
     style_dna_id: str = ""
     style_source: str = "neutral"  # approved_refs | neutral
@@ -135,6 +201,7 @@ class AdvancedShotSpec(BaseModel):
     motion: MotionSpec
     provenance: Provenance = Field(default_factory=Provenance)
     extra: dict[str, Any] = Field(default_factory=dict)
+    states: list[AdvancedVisualState] = Field(default_factory=list)  # empty = the exact Phase A behaviour
 
     @property
     def window(self) -> tuple[float, float]:
@@ -142,6 +209,28 @@ class AdvancedShotSpec(BaseModel):
 
 
 __all__ = [
-    "ICON_NONE", "ICON_NUMBER", "SPEC_VERSION", "TREATMENT_TYPE", "AdvancedShotSpec", "Beat", "MotionSpec",
-    "Provenance", "Rect", "SpeakerLayout", "StyleTokens", "Typography",
+    "COMPOSITION_MULTI_STATE",
+    "ELEMENT_FORMS",
+    "ELEMENT_ROLES",
+    "ICON_NONE",
+    "ICON_NUMBER",
+    "ROLE_ACTIVE",
+    "ROLE_PREVIOUS",
+    "ROLE_UPCOMING",
+    "SPEAKER_MODES",
+    "SPEC_VERSION",
+    "TRANSITIONS",
+    "TREATMENT_TYPE",
+    "AdvancedShotSpec",
+    "AdvancedVisualState",
+    "Beat",
+    "MotionSpec",
+    "Provenance",
+    "Rect",
+    "SpeakerLayout",
+    "StateElement",
+    "StateMark",
+    "StateSpeaker",
+    "StyleTokens",
+    "Typography",
 ]

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from video_edit_agent.advanced.eligibility import normalize
-from video_edit_agent.advanced.planner import face_safe_crop
+from video_edit_agent.advanced.planner import MS_MAX_ZOOM, face_safe_crop
 from video_edit_agent.advanced.spec import ICON_NONE, AdvancedShotSpec
 
 _ORD = {"اول": 0, "اولي": 0, "تاني": 1, "ثاني": 1, "تانيه": 1, "ثانيه": 1, "تالت": 2, "ثالث": 2, "تالته": 2, "ثالثه": 2,
@@ -41,6 +41,76 @@ def _set_split(spec: AdvancedShotSpec, speaker_w: float) -> None:
         spec.layout.crop_center_x, spec.layout.crop_center_y, spec.layout.crop_zoom = cx, cy, zoom
 
 
+def _ms_resplit(spec: AdvancedShotSpec, delta: float) -> None:
+    """Multi-state: widen/narrow the speaker card in EVERY persisted state (crop re-derived per state)."""
+    W, H = spec.frame
+    bw, bh = spec.extra.get("base_size", [W, H])
+    for s in spec.states:
+        r, e = s.speaker.rect, s.explainer
+        right = r.right
+        if s.speaker.mode == "inset":  # a card inside the explainer field: never grows past it
+            w = round(min(max(r.w + delta, 0.26), min(MAX_SPEAKER_W, e.right - e.x - 0.40)), 4)
+            r.w, r.x = w, round(right - w, 4)
+        else:
+            w = round(min(max(r.w + delta, MIN_SPEAKER_W), MAX_SPEAKER_W), 4)
+            r.w, r.x = w, round(right - w, 4)
+            e.w = round(max(r.x - 0.04 - e.x, 0.2), 4)
+        if spec.layout.face_box is not None:
+            s.speaker.crop_center_x, s.speaker.crop_center_y, s.speaker.crop_zoom = face_safe_crop(
+                spec.layout.face_box, (bw, bh), (r.w * W) / (r.h * H), spec.layout.headroom, max_zoom=MS_MAX_ZOOM)
+    s0 = spec.states[0]
+    spec.layout.rect, spec.explainer = s0.speaker.rect.model_copy(), s0.explainer.model_copy()
+    spec.layout.crop_center_x, spec.layout.crop_center_y, spec.layout.crop_zoom = (
+        s0.speaker.crop_center_x, s0.speaker.crop_center_y, s0.speaker.crop_zoom)
+
+
+def _ms_index(spec: AdvancedShotSpec, match: re.Match[str]) -> int:
+    idx = _ORD.get(normalize(match.group("n")))
+    if idx is None or idx >= len(spec.states):
+        raise ValueError(f"no such step: {match.group('n')!r}")
+    return idx
+
+
+def _ms_only(spec: AdvancedShotSpec) -> None:
+    if not spec.states:
+        raise ValueError("this shot has no multi-state sequence")
+
+
+def _ms_more_depth(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    _ms_only(spec)
+    for s in spec.states:
+        for e in s.elements:
+            e.depth, e.rot_y, e.blur_px = round(e.depth * 1.3, 3), round(e.rot_y * 1.2, 3), round(e.blur_px * 1.2, 3)
+    return "depth*1.3"
+
+
+def _ms_less_tilt(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    _ms_only(spec)
+    for s in spec.states:
+        for e in s.elements:
+            e.rot_y = round(e.rot_y * 0.5, 3)
+    return "tilt*0.5"
+
+
+def _ms_smoother(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    _ms_only(spec)
+    for s in spec.states:
+        s.enter_s = round(min(s.enter_s * 1.4, 1.4), 3)
+    return f"enter_s={[s.enter_s for s in spec.states]}"
+
+
+def _ms_shift(spec: AdvancedShotSpec, match: re.Match[str]) -> str:
+    """Move one step's start earlier/later by 0.2 s, never past its neighbours (order stays strictly monotonic)."""
+    _ms_only(spec)
+    i = _ms_index(spec, match)
+    s = spec.states[i]
+    sign = -1.0 if match.group("dir") in ("ابكر", "earlier", "اقدم") else 1.0
+    lo = (spec.states[i - 1].start + 0.3) if i else spec.motion.entry_start
+    hi = min(s.end - 0.3, spec.states[i + 1].start - 0.3) if i + 1 < len(spec.states) else s.end - 0.3
+    s.start = round(min(max(s.start + sign * 0.2, lo), hi), 3)
+    return f"state{i}.start={s.start}"
+
+
 def _bigger_headline(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
     spec.typography.headline_px = round(spec.typography.headline_px * 1.2)
     return f"headline_px={spec.typography.headline_px}"
@@ -52,16 +122,27 @@ def _smaller_headline(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
 
 
 def _bigger_speaker(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    if spec.states:
+        _ms_resplit(spec, STEP_W)
+        return f"speaker_w={[s.speaker.rect.w for s in spec.states]}"
     _set_split(spec, spec.layout.rect.w + STEP_W)
     return f"speaker_w={spec.layout.rect.w}"
 
 
 def _wider_explainer(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    if spec.states:
+        _ms_resplit(spec, -STEP_W)
+        return f"speaker_w={[s.speaker.rect.w for s in spec.states]}"
     _set_split(spec, spec.layout.rect.w - STEP_W)
     return f"speaker_w={spec.layout.rect.w}"
 
 
 def _calmer(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    for s in spec.states:
+        s.enter_s = round(min(s.enter_s * 1.3, 1.4), 3)
+        s.rise_dy = round(s.rise_dy * 0.7, 3)
+        for e in s.elements:
+            e.rot_y, e.depth = round(e.rot_y * 0.7, 3), round(e.depth * 0.8, 3)
     m = spec.motion
     m.intensity = round(max(m.intensity * 0.6, 0.2), 3)
     m.easing = "ease_in_out_cubic"
@@ -75,6 +156,8 @@ def _calmer(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
 
 
 def _livelier(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    for s in spec.states:
+        s.enter_s = round(max(s.enter_s * 0.75, 0.15), 3)
     m = spec.motion
     m.intensity = round(min(m.intensity * 1.4, 2.0), 3)
     m.beat_enter_s = round(max(m.beat_enter_s * 0.75, 0.15), 3)
@@ -86,6 +169,9 @@ def _beat_faster(spec: AdvancedShotSpec, match: re.Match[str]) -> str:
     idx = _ORD.get(key)
     if idx is None or idx >= len(spec.beats):
         raise ValueError(f"no such point: {match.group('n')!r}")
+    if spec.states:
+        spec.states[idx].enter_s = round(max(spec.states[idx].enter_s * 0.5, 0.12), 3)
+        return f"state{idx}.enter_s={spec.states[idx].enter_s}"
     spec.beats[idx].enter_s = round(max(spec.motion.beat_enter_s * 0.5, 0.12), 3)
     return f"beat{idx}.enter_s={spec.beats[idx].enter_s}"
 
@@ -98,11 +184,27 @@ def _faster_return(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
 
 
 def _drop_icons(spec: AdvancedShotSpec, _m: re.Match[str]) -> str:
+    for s in spec.states:
+        for k in s.marks:  # the abstract marks stay in the recipe (same count in every state) but are hidden
+            k.opacity = 0.0
+        s.detail_labels = []
     spec.style.icon_style = ICON_NONE
     return "icon_style=none"
 
 
+_STEP = r"(?:الخطوه|خطوه|المرحله|مرحله|الحاله|حاله|state|step)"
+_NTH = r"(?P<n>اول\w*|تاني\w*|ثاني\w*|تالت\w*|ثالث\w*|first|second|third|[1-3])"
+
 _OPS: tuple[Op, ...] = (
+    Op("state_shift", _ms_shift, re.compile(
+        _STEP + r"\s*(?:ال)?" + _NTH + r".*?(?P<dir>ابكر|اقدم|earlier|اتاخر|تتاخر|later)")),
+    Op("state_shift_en", _ms_shift, re.compile(
+        r"(?:the\s+)?" + _NTH + r"\s+(?:step|state).*?(?P<dir>earlier|later)")),
+    Op("more_depth", _ms_more_depth, re.compile(r"(?:زود|اكتر|ازود|more|add|increase)\s*(?:ال)?(?:عمق|depth)|(?:ال)?عمق\s*(?:ال)?(?:اكتر|اكبر)")),
+    Op("less_tilt", _ms_less_tilt, re.compile(
+        r"(?:قلل|اقلل|خفف|less|reduce)\s*(?:ال)?(?:ميل|ميله|تيلت|tilt|rotation|دوران|زاويه)|(?:ال)?(?:ميل|ميله|تيلت|tilt)\s*(?:ال)?(?:اقل|اهدي|less|smaller)")),
+    Op("smoother_transition", _ms_smoother, re.compile(
+        r"(?:ال)?(?:انتقال\w*|transitions?).*(?:اسلس|اهدي|انعم|smoother|softer|gentler)|(?:اسلس|اهدي|smoother).*(?:انتقال\w*|transitions?)")),
     Op("beat_faster", _beat_faster, re.compile(
         r"(?:النقطه|نقطه|الخطوه|beat|point)\s*(?:ال)?(?P<n>اول\w*|تاني\w*|ثاني\w*|تالت\w*|ثالث\w*|رابع\w*|first|second|third|fourth|[1-4]).*(?:اسرع|faster|quicker)"
         r"|(?:اظهر|ظهر|تظهر|show).*(?:النقطه|نقطه)\s*(?:ال)?(?P<n2>اول\w*|تاني\w*|ثاني\w*|تالت\w*)?.*(?:اسرع)")),

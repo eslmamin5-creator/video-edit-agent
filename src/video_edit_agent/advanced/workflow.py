@@ -86,7 +86,10 @@ def _to_timeline(edl: EDL, cand: eligibility.Candidate) -> eligibility.Candidate
 
 
 def recipe_hash(spec: AdvancedShotSpec) -> str:
-    return hashlib.sha256(json.dumps(spec.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    dump = spec.model_dump(mode="json")
+    if not spec.states:
+        dump.pop("states", None)  # a Phase A recipe hashes exactly as it did before `states` existed
+    return hashlib.sha256(json.dumps(dump, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def render_base_clip(edl: EDL, window: tuple[float, float], out: Path, *, crf: int = 20) -> Path:
@@ -103,7 +106,8 @@ def render_shot_clip(spec: AdvancedShotSpec, edl: EDL, out: Path, workdir: Path,
     """The shot clip for `spec.window` (canvas size, with audio). Used for the preview AND the final render."""
     workdir.mkdir(parents=True, exist_ok=True)
     base = render_base_clip(edl, spec.window, workdir / "base.mp4")
-    renderer = registry.select(spec.renderer, strict=strict_renderer)
+    # a multi-state shot only exists in the strict HyperFrames backend: never a silent fallback
+    renderer = registry.select(spec.renderer, strict=strict_renderer or bool(spec.states))
     return compose_shot(spec, base, out, renderer, workdir / renderer.name)
 
 
@@ -136,6 +140,11 @@ def preview_is_current(review_dir: Path, lock: locks.LockedTreatment) -> bool:
 def reasons_text(spec: AdvancedShotSpec, lang: str = "ar") -> list[str]:
     p = spec.provenance
     kind = t(f"adv_kind_{p.trigger_kind}", lang) if p.trigger_kind else ""
+    if spec.states:
+        return [
+            t("adv_why_moment_states", lang, kind=kind, n=len(spec.states)),
+            t("adv_why_treatment", lang, side=t(f"adv_val_{spec.layout.side}", lang)),
+        ]
     return [
         t("adv_why_moment", lang, kind=kind, n=len(spec.beats), headline=spec.headline),
         t("adv_why_treatment", lang, side=t(f"adv_val_{spec.layout.side}", lang)),
@@ -145,6 +154,7 @@ def reasons_text(spec: AdvancedShotSpec, lang: str = "ar") -> list[str]:
 def propose(
     project_root: Path, review_dir: Path, edl: EDL, transcript: Transcript, *, brand_name: str | None = None,
     renderer: str = "hyperframes", pick: int = 0, max_points: int = 3, probe_dir: Path | None = None,
+    include_multi_state: bool = False,
 ) -> Proposal:
     """Finds the best eligible moment and drafts a PENDING advanced shot for it (nothing is rendered or locked)."""
     from video_edit_agent.subject.framing import analyze_clip
@@ -154,13 +164,13 @@ def propose(
         sdna.save_style(review_dir, dna)
         raise StyleApprovalRequired(dna)
     store = locks.load_locks(review_dir)
-    res = eligibility.find_candidates(transcript, max_candidates=max(pick + 3, 3))
+    res = eligibility.find_candidates(transcript, max_candidates=max(pick + 3, 3), include_multi_state=include_multi_state)
     usable: list[eligibility.Candidate] = []
     for c in res.candidates:
         mapped = _to_timeline(edl, c)
         if mapped is None:
             continue
-        if len(mapped.points) > max_points:
+        if len(mapped.points) > max_points and mapped.kind != eligibility.KIND_MULTI_STATE:
             mapped.points = mapped.points[:max_points]
             mapped.end = mapped.points[-1].end
         if store.owns(mapped.start - 1.0, mapped.end + 1.5):
@@ -182,7 +192,8 @@ def propose(
         face = None
     spec = planner.plan_shot(
         cand, dna=dna, brand=brand, face=face, src_size=frame, frame=frame, fps=round(edl.fps) or 30,
-        renderer=registry.select(renderer).name,  # the backend actually used is what gets locked
+        # the backend actually used is what gets locked; a multi-state shot demands HyperFrames (no fallback)
+        renderer=registry.select(renderer, strict=cand.kind == eligibility.KIND_MULTI_STATE).name,
         window_limit=(0.0, edl.total_duration),
     )
     spec.provenance.reasons = reasons_text(spec)
@@ -193,7 +204,8 @@ def propose(
         spec.extra["fonts_dir"] = str(brand.fonts_dir)
     tid = f"adv_{round(spec.window[0] * 1000):07d}"
     lock = locks.LockedTreatment(
-        treatment_id=tid, treatment_type=TREATMENT_TYPE, approval_status=locks.PENDING, text=spec.headline,
+        treatment_id=tid, treatment_type=TREATMENT_TYPE, approval_status=locks.PENDING,
+        text=spec.headline or " / ".join(s.label for s in spec.states),
         start=spec.window[0], end=spec.window[1], advanced=spec, locked_from_preview=False,
         notes=[f"trigger:{cand.kind}"],
     )

@@ -22,8 +22,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from video_edit_agent.advanced.spec import (
+    COMPOSITION_MULTI_STATE,
+    ELEMENT_FORMS,
+    ELEMENT_ROLES,
+    ROLE_ACTIVE,
+    SPEAKER_MODES,
+    TRANSITIONS,
+    AdvancedShotSpec,
+)
 from video_edit_agent.advanced.spec import TREATMENT_TYPE as TREATMENT_ADVANCED
-from video_edit_agent.advanced.spec import AdvancedShotSpec
 
 LOCK_FILENAME = "locked_treatments.json"
 RENDERER_VERSION = "1.5.3"
@@ -446,14 +454,89 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
     return problems
 
 
+def _validate_multi_state(spec: AdvancedShotSpec) -> list[str]:
+    """Fail closed: a multi-state recipe must carry every state value itself; nothing is rebuilt from the planner."""
+    import math
+
+    problems: list[str] = []
+    st = spec.states
+    if not st:
+        return ["multi_state composition has no persisted states"]
+    if spec.renderer != "hyperframes":
+        problems.append(f"multi-state shots lock only the hyperframes backend (locked: {spec.renderer!r})")
+    if len(st) != len(spec.beats):
+        problems.append(f"{len(st)} locked states for {len(spec.beats)} beats")
+    m = spec.motion
+    prev_start = -math.inf
+    for i, s in enumerate(st):
+        tag = f"state {i + 1}"
+        if s.index != i:
+            problems.append(f"{tag}: index {s.index} is out of order")
+        if not s.label.strip():
+            problems.append(f"{tag}: label is empty")
+        if s.label_source not in ("derived", "verbatim", "user_verified"):
+            problems.append(f"{tag}: unknown label source {s.label_source!r}")
+        if s.transition_in not in TRANSITIONS:
+            problems.append(f"{tag}: unknown transition {s.transition_in!r}")
+        if not (s.start < s.end) or s.start <= prev_start:
+            problems.append(f"{tag}: timing {s.start}-{s.end} is not ordered")
+        if s.start < m.entry_start - 1e-6 or s.end > m.exit_end + 1e-6:
+            problems.append(f"{tag}: timing leaves the shot window")
+        prev_start = s.start
+        if not (s.enter_s > 0 and math.isfinite(s.enter_s)):
+            problems.append(f"{tag}: transition duration must be positive")
+        for name, r in (("speaker", s.speaker.rect), ("explainer", s.explainer)):
+            if r.w <= 0 or r.h <= 0 or r.x < 0 or r.y < 0 or r.right > 1.0001 or r.bottom > 1.0001:
+                problems.append(f"{tag}: {name} region leaves the frame")
+        sr, xr = s.speaker.rect, s.explainer
+        if s.speaker.mode not in SPEAKER_MODES:
+            problems.append(f"{tag}: unknown speaker mode {s.speaker.mode!r}")
+        elif s.speaker.mode == "beside":
+            if xr.right > sr.x + 1e-6 and sr.right > xr.x + 1e-6 and xr.bottom > sr.y + 1e-6 and sr.bottom > xr.y + 1e-6:
+                problems.append(f"{tag}: explainer region overlaps the speaker")
+        elif not (sr.x >= xr.x - 1e-6 and sr.y >= xr.y - 1e-6 and sr.right <= xr.right + 1e-6 and sr.bottom <= xr.bottom + 1e-6):
+            problems.append(f"{tag}: inset speaker leaves the explainer field")
+        if s.speaker.crop_zoom < 1.0 or not (0 <= s.speaker.crop_center_x <= 1 and 0 <= s.speaker.crop_center_y <= 1):
+            problems.append(f"{tag}: speaker crop is invalid")
+        if len(s.elements) != len(spec.beats):
+            problems.append(f"{tag}: {len(s.elements)} layers for {len(spec.beats)} beats")
+        active = [e for e in s.elements if e.role == ROLE_ACTIVE]
+        if len(active) != 1 or (active and active[0].ref != i):
+            problems.append(f"{tag}: exactly one active layer (its own) is required")
+        for e in s.elements:
+            vals = (e.opacity, e.scale, e.dx, e.dy, e.depth, e.rot_y, e.blur_px, e.emphasis)
+            if e.role not in ELEMENT_ROLES or not all(math.isfinite(v) for v in vals) or e.scale <= 0 or not 0 <= e.opacity <= 1:
+                problems.append(f"{tag}: layer {e.ref} has an invalid value")
+            if e.form not in ELEMENT_FORMS or not (0 < e.w <= 1.0001 and 0 < e.h <= 1.0001):
+                problems.append(f"{tag}: layer {e.ref} has an invalid form or size")
+        if [e.ref for e in s.elements] != [e.ref for e in st[0].elements]:
+            problems.append(f"{tag}: layer order differs from the first state")
+        elif [(e.form, e.w, e.h) for e in s.elements] != [(e.form, e.w, e.h) for e in st[0].elements]:
+            problems.append(f"{tag}: layer forms/sizes differ from the first state")
+        if len(s.marks) != len(st[0].marks) or any(
+            not all(math.isfinite(v) for v in (k.dx, k.dy, k.scale, k.opacity)) or k.scale <= 0 or not 0 <= k.opacity <= 1 for k in s.marks
+        ):
+            problems.append(f"{tag}: abstract marks are inconsistent")
+        if s.detail_labels and len(s.detail_labels) > len(s.marks):
+            problems.append(f"{tag}: more detail labels than marks")
+        if not 0 <= s.background_shift <= 1:
+            problems.append(f"{tag}: background shift is outside 0..1")
+    return problems
+
+
 def _validate_advanced(spec: AdvancedShotSpec, lock: LockedTreatment, total_duration: float | None) -> list[str]:
     problems: list[str] = []
     m = spec.motion
     if not (m.entry_start < m.entry_end <= m.exit_start < m.exit_end):
         problems.append(f"motion timing {m.entry_start}/{m.entry_end}/{m.exit_start}/{m.exit_end} is not ordered")
-    if not spec.headline.strip():
+    multi = spec.extra.get("composition") == COMPOSITION_MULTI_STATE
+    if spec.states and not multi:
+        problems.append("locked states exist but the composition is not multi_state")
+    if multi:
+        problems += _validate_multi_state(spec)
+    elif not spec.headline.strip():
         problems.append("locked headline is empty")
-    if not 1 <= len(spec.beats) <= 4 or any(not b.text.strip() for b in spec.beats):
+    if not 1 <= len(spec.beats) <= (6 if multi else 4) or any(not b.text.strip() for b in spec.beats):
         problems.append("locked supporting points must be 1-4 non-empty beats")
     if spec.typography.headline_px <= 0 or spec.typography.beat_px <= 0:
         problems.append("locked font size is not positive")
@@ -513,6 +596,8 @@ def shift_lock(lock: LockedTreatment, offset: float) -> LockedTreatment:
             setattr(m, f, sh(getattr(m, f)))
         for b in a.beats:
             b.anchor_start, b.anchor_end = sh(b.anchor_start), sh(b.anchor_end)
+        for s in a.states:
+            s.start, s.end = sh(s.start), sh(s.end)
     h = out.headline
     if h is not None:
         h.fade_in, h.fade_out = (sh(h.fade_in[0]), sh(h.fade_in[1])), (sh(h.fade_out[0]), sh(h.fade_out[1]))
