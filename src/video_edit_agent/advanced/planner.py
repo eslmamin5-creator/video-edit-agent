@@ -39,9 +39,9 @@ SPEAKER_W = 0.45  # card width (share of canvas); the explainer takes the rest m
 GUTTER = 0.04
 CARD_Y, CARD_H = 0.13, 0.74
 # contrast: a wider, shorter speaker panel (room for hands/shoulders) with the explainer layers tucked behind it
-CONTRAST_SPEAKER_W, CONTRAST_CARD_Y, CONTRAST_CARD_H = 0.53, 0.17, 0.66
+CONTRAST_SPEAKER_W, CONTRAST_CARD_Y, CONTRAST_CARD_H = 0.55, 0.20, 0.60
 CONTRAST_MAX_ZOOM = 1.25
-CONTRAST_EXPLAINER_X, CONTRAST_EXPLAINER_W = 0.04, 0.50
+CONTRAST_EXPLAINER_X, CONTRAST_EXPLAINER_W = 0.035, 0.50
 
 
 def _hex_to_rgb(h: str) -> tuple[int, int, int]:

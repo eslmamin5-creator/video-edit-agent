@@ -135,8 +135,15 @@ def _layers_composition(spec: AdvancedShotSpec, states: list[dict], font_name: s
     dark = _mix_hex(st.background, "#000000", 0.90)
     pad_r = overlap + round(ew * 0.035)
     textw = ew - pad_r - round(ew * 0.05)
-    longest_word = max((len(w) for b in spec.beats for w in b.text.split()), default=1)
-    fs = round(min(ty.beat_px * 2.0, textw * 0.96 / max(longest_word * 0.44, 1)))
+    def _lines(text: str) -> list[str]:  # an intentional, balanced break: one word per line for two words, else halves
+        words = text.split()
+        if len(words) < 2:
+            return words or [text]
+        cut = (len(words) + 1) // 2
+        return [" ".join(words[:cut]), " ".join(words[cut:])]
+
+    longest_line = max((len(x) for b in spec.beats for x in _lines(b.text)), default=1)
+    fs = round(min(ty.beat_px * 2.0, textw * 0.96 / max(longest_line * 0.44, 1)))
     ph = round(eh * (0.80 / max(n, 1)) * 0.72)
     gap = round(eh * 0.10)
     top0 = eh * 0.5 - (n * ph + (n - 1) * gap) / 2
@@ -145,7 +152,8 @@ def _layers_composition(spec: AdvancedShotSpec, states: list[dict], font_name: s
         f'<div class="plate p3"></div><div class="plate p2"></div><div class="plate p1"></div>'
         f'<div class="face"><i class="sweep" id="W{b.index}"></i><i class="tick"></i><i class="tick t2"></i>'
         f'<span class="reg r1"></span><span class="reg r2"></span>'
-                f'<span class="t">{html.escape(b.text)}</span><i class="prog" id="P{b.index}"></i></div></div>'
+                f'<i class="bar" id="B{b.index}"></i>'
+        f'<span class="t">{"<br>".join(html.escape(x) for x in _lines(b.text))}</span><i class="prog" id="P{b.index}"></i></div></div>'
         for b in spec.beats
     )
     family = "'VEAShotFont'," if font_name else ""
@@ -162,6 +170,7 @@ html,body{{margin:0;background:{dark};font-family:{family}Tahoma,'Segoe UI',Aria
  radial-gradient(ellipse 85% 52% at 12% 62%,{st.background}d9,transparent 78%),
  radial-gradient(ellipse 120% 40% at 50% 112%,{st.background}99,transparent 70%),
  linear-gradient(172deg,{_mix_hex(st.background, "#000000", 0.80)},{dark} 55%,#020106);}}
+#glow{{position:absolute;left:0;width:{ex + ew}px;top:{round(ey + eh * 0.22)}px;height:{round(eh * 0.56)}px;background:radial-gradient(ellipse 60% 50% at 38% 50%,{st.secondary}3d,transparent 72%);}}
 #vig{{position:absolute;inset:0;background:radial-gradient(ellipse 95% 80% at 50% 50%,transparent 55%,rgba(0,0,0,.55));}}
 #stage{{position:absolute;left:{ex}px;top:{ey}px;width:{ew}px;height:{eh}px;perspective:1300px;}}
 .layer{{position:absolute;left:0;width:{ew}px;height:{ph}px;transform-style:preserve-3d;opacity:0;}}
@@ -173,8 +182,9 @@ html,body{{margin:0;background:{dark};font-family:{family}Tahoma,'Segoe UI',Aria
 .face{{display:flex;align-items:center;justify-content:flex-start;overflow:hidden;padding:0 {pad_r}px 0 {round(ew * 0.05)}px;
  background:linear-gradient(135deg,rgba(255,255,255,.20),rgba(255,255,255,.05) 60%,rgba(126,76,252,.10));
  border:2px solid {st.secondary}cc;backdrop-filter:blur(6px);}}
-.t{{position:relative;color:{st.text};font-size:{fs}px;line-height:1.12;letter-spacing:0;word-spacing:normal;text-align:right;
+.t{{position:relative;color:{st.text};font-size:{fs}px;line-height:1.2;letter-spacing:0;word-spacing:normal;text-align:right;
  text-rendering:geometricPrecision;}}
+.bar{{position:absolute;top:12%;bottom:12%;right:0;width:{max(6, round(fs * 0.07))}px;background:{st.accent};transform-origin:50% 50%;transform:scaleY(0);border-radius:3px;}}
 .prog{{position:absolute;bottom:0;right:0;height:{max(5, round(fs * 0.06))}px;width:0;background:{st.accent};}}
 .tick{{position:absolute;left:{round(ew * 0.05)}px;top:{round(ph * 0.18)}px;width:{round(ew * 0.16)}px;height:2px;background:{st.text}59;}}
 .t2{{top:{round(ph * 0.18) + 14}px;width:{round(ew * 0.08)}px;background:{st.secondary};}}
@@ -184,7 +194,7 @@ html,body{{margin:0;background:{dark};font-family:{family}Tahoma,'Segoe UI',Aria
 .sweep{{position:absolute;top:0;bottom:0;width:38%;left:-45%;background:linear-gradient(100deg,transparent,{st.accent}55,transparent);opacity:0;}}
 </style></head><body>
 <div id="root" data-composition-id="main" data-width="{W}" data-height="{H}" data-start="0" data-duration="{dur:.3f}">
-<div id="bg"></div><div id="vig"></div><div id="stage">{layers}</div></div>
+<div id="bg"></div><div id="glow"></div><div id="vig"></div><div id="stage">{layers}</div></div>
 <script>
 const S={json.dumps(states)};const fps={spec.fps};const K={spec.motion.intensity};const N={n};const GAP={gap};
 const EXIT={spec.motion.exit_start - spec.window[0]:.4f};
@@ -195,26 +205,29 @@ const sm=x=>{{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x);}};
 window.__timelines=window.__timelines||{{}};
 const tl=gsap.timeline({{paused:true}});
 S.forEach((s,i)=>{{const t=i/fps;
- const res=sm((t-(EXIT-0.55))/0.5);               // layers converge just before the exit
  const lastAct=act[N-1];
- tl.set("#stage",{{rotationY:-3+6*lastAct,rotationX:1.5-3*lastAct,y:-14*lastAct*K,transformPerspective:1300}},t);  // camera shifts on the pivot
+ tl.set("#stage",{{rotationY:-3+5*lastAct,rotationX:1.5-2.5*lastAct,y:-10*lastAct*K,transformPerspective:1300}},t);  // camera eases on the pivot
  s.b.forEach((v,k)=>{{
-  vel[k]=(vel[k]+(v[2]-act[k])*0.16)*0.74;act[k]+=vel[k];   // spring: overshoots when it takes the foreground
+  act[k]+=(v[2]-act[k])*0.13;                        // plain exponential ease: no spring, no overshoot
   since[k]=v[2]&&!(i>0&&S[i-1].b[k][2])?0:since[k]+1;if(v[2])done[k]++;
-  const a=act[k],ac=Math.max(0,Math.min(1.12,a)),al=v[0],rise=v[1];
-  const pulse=Math.exp(-since[k]/7)*(v[2]?1:0);
-  const drift=Math.sin(t*1.9+k*1.7)*6*K, par=(t*8*K)*(k?1.5:1);  // restrained parallax drift
-  const back=1-Math.min(1,ac);
-  const sc=0.84+0.17*ac+0.02*res, y=rise*(k?150:90)*K+drift-ac*22*K+(k?-1:1)*res*GAP*0.22;
-  tl.set("#L"+k,{{opacity:al*(0.42+0.58*Math.min(1,ac)),x:rise*(k?-60:70)*K-par*0.4+ac*14*K,y:y,scale:sc,
-   rotationY:-21+11*Math.min(1,ac),rotationX:6-4*Math.min(1,ac),transformPerspective:1300,zIndex:Math.round(ac*10)+k,
-   filter:"blur("+(back*2.2).toFixed(2)+"px)"}},t);
+  const ac=Math.max(0,Math.min(1,act[k])),al=v[0],rise=v[1],back=1-ac;
+  const receding=(done[k]>0&&!v[2])?back:0;          // only a layer that has been foreground can recede
+  const drift=Math.sin(t*1.9+k*1.7)*5*K, par=(t*8*K)*(k?1.5:1);
+  const sc=0.78+0.26*ac, y=rise*(k?150:90)*K+drift-ac*14*K-receding*{round(ph * 0.26)};
+  tl.set("#L"+k,{{opacity:al*(0.36+0.64*ac),x:rise*(k?-60:70)*K-par*0.4+ac*10*K+receding*26,y:y,z:-150*back+30*ac,scale:sc,
+   rotationY:-23+13*ac,rotationX:7-5*ac,transformPerspective:1300,zIndex:Math.round(ac*10)+k,
+   filter:"blur("+(back*2.8).toFixed(2)+"px)"}},t);
   const f=document.querySelector("#L"+k+" .face");
-  const glow=Math.round(30+60*ac+50*pulse);
-  tl.set(f,{{borderColor:(ac>0.5||pulse>0.15)?"rgba(255,255,255,.62)":"rgba(255,255,255,.18)",boxShadow:"0 "+Math.round(26*ac)+"px "+glow+"px "+SEC+Math.min(255,Math.round(20+110*ac+60*pulse)).toString(16).padStart(2,"0")}},t);
-  tl.set("#W"+k,{{left:(-45+190*Math.min(1,since[k]/16))+"%",opacity:v[2]&&since[k]<16?0.9:0}},t);
-  tl.set("#P"+k,{{width:(tot[k]?Math.min(1,done[k]/tot[k]):0)*100+"%",opacity:Math.min(1,ac)}},t);
- }});}});
+  tl.set(f,{{borderColor:"rgba(255,255,255,"+(0.12+0.58*ac).toFixed(2)+")",
+   boxShadow:"0 "+Math.round(22*ac)+"px "+Math.round(24+46*ac)+"px "+SEC+Math.round(14+80*ac).toString(16).padStart(2,"0")}},t);
+  tl.set("#L"+k+" .t",{{opacity:0.45+0.55*ac}},t);
+  tl.set("#L"+k+" .p1",{{opacity:0.22+0.5*ac}},t);tl.set("#L"+k+" .p2",{{opacity:0.1+0.3*ac}},t);tl.set("#L"+k+" .p3",{{opacity:0.05+0.15*ac}},t);
+  tl.set("#B"+k,{{scaleY:ac}},t);                    // the lime accent hands over from one layer to the next
+  tl.set("#W"+k,{{left:(-45+190*Math.min(1,since[k]/18))+"%",opacity:v[2]&&since[k]<18?0.7:0}},t);
+  tl.set("#P"+k,{{width:(tot[k]?Math.min(1,done[k]/tot[k]):0)*100+"%",opacity:ac}},t);
+ }});
+ tl.set("#glow",{{y:(-0.5*act[0]*(1-act[N-1])+0.5*act[N-1])*{round(eh * 0.2)},opacity:0.75+0.25*Math.max(act[0],act[N-1])}},t);  // light follows focus
+}});
 tl.set("#root",{{}},{dur:.3f});
 window.__timelines["main"]=tl;
 </script></body></html>"""

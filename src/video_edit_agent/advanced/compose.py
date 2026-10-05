@@ -13,7 +13,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from video_edit_agent.advanced.curves import frame_count, lerp, speaker_progress
+from video_edit_agent.advanced.curves import (
+    beat_start,
+    frame_count,
+    lerp,
+    smoothstep,
+    speaker_progress,
+)
 from video_edit_agent.advanced.pipes import FrameEncoder, decode_frames
 from video_edit_agent.advanced.renderers.base import AdvancedShotRenderer
 from video_edit_agent.advanced.spec import AdvancedShotSpec
@@ -59,7 +65,10 @@ class ShotCompositor:
         # shows only outside it, so the full-frame speaker and the small card are never visible together
         out = layer.astype(np.float32)
         cx, cy, cw, ch = self.card
-        rx, ry = round(lerp(0, cx, p)), round(lerp(0, cy, p))
+        q = 0.0  # semantic pivot: the panel makes a very small counter-move as focus passes to the second layer
+        if len(spec.beats) >= 2:
+            q = smoothstep((t - (beat_start(spec, spec.beats[1]) - 0.1)) / 0.7)
+        rx, ry = round(lerp(0, cx, p) + 7 * q * p), round(lerp(0, cy, p) - 9 * q * p)
         rw, rh = max(round(lerp(W, cw, p)), 2), max(round(lerp(H, ch, p)), 2)
         x0, y0, crw, crh = self.crop
         bx, by = lerp(0, x0, p), lerp(0, y0, p)
