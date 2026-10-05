@@ -164,6 +164,58 @@ def test_06_weak_speech_fails_closed():
     assert res.rejections
 
 
+# ---- 6b. contrast_comparison ------------------------------------------------------------------------------------
+def _best(segments):
+    return eligibility.find_candidates(_transcript(segments))
+
+
+def test_06b_contrast_arabic():
+    res = _best([("الناس بتركز في الشكل لكن الجوهر هو اللي بيفرق", 2.0, 8.0)])
+    assert res.best is not None and res.best.kind == "contrast_comparison"
+    a, b = res.best.points
+    assert "الشكل" in a.label and "الجوهر" in b.label
+    res2 = _best([("ركز في الاول بس ركز في التاني كمان", 0.0, 5.0)])  # weak pivot, accepted only when parallel
+    assert res2.best is not None and "parallel_structure" in res2.best.reasons
+
+
+def test_06c_contrast_english():
+    res = _best([("most teams chase volume but the winners focus on quality every single week", 1.0, 7.0)])
+    assert res.best is not None and res.best.kind == "contrast_comparison"
+    assert "volume" in res.best.points[0].label and "quality" in res.best.points[1].label
+
+
+def test_06d_rhetorical_speech_fails_closed():
+    res = _best([("يعني اه بس مش عارف بصراحة ايه رايك في الموضوع ده كله", 0.0, 6.0)])
+    assert res.best is None
+
+
+def test_06e_single_sided_claim_fails_closed():
+    res = _best([("this approach works well for every team that tries it honestly", 0.0, 6.0)])
+    assert res.best is None
+    res = _best([("لكن", 0.0, 6.0)])
+    assert res.best is None
+
+
+def test_06f_contrast_too_short_fails_closed():
+    res = _best([("الشكل الخارجي لكن الجوهر الداخلي.", 0.0, 2.0), ("وبعدين كلام تاني كتير هنا للتعبئة", 2.0, 8.0)])
+    assert res.best is None
+    assert any(r.code in {"too_short"} for r in res.rejections)
+
+
+def test_06g_low_confidence_words_flagged_for_verification():
+    tr = _transcript([("الناس بتركز في الشكل لكن الجوهر هو اللي بيفرق", 2.0, 8.0)])
+    for seg in tr.segments:
+        for w in seg.words:
+            if w.word == "الجوهر":
+                w.confidence = 0.2
+            else:
+                w.confidence = 0.95
+    res = eligibility.find_candidates(tr)
+    assert res.best is not None and res.best.needs_verification
+    assert res.best.uncertain[0]["word"] == "الجوهر"
+    assert "verify_low_confidence_words" in res.best.warnings
+
+
 # ---- 7. reviewable treatment -------------------------------------------------------------------------------------
 @requires_ffmpeg
 def test_07_treatment_is_reviewable(world):

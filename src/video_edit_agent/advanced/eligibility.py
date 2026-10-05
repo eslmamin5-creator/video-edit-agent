@@ -22,6 +22,7 @@ KIND_PROCESS = "process"
 KIND_OPTIONS = "parallel_options"
 KIND_CAUSE_EFFECT = "cause_effect"
 KIND_DEFINITION = "definition"
+KIND_CONTRAST = "contrast_comparison"
 
 MIN_POINTS, MAX_POINTS = 2, 4
 MAX_WINDOW_S = 30.0
@@ -31,6 +32,10 @@ MIN_LABEL_WORDS = 2
 MIN_SCORE = 0.62
 MIN_WORD_CONFIDENCE = 0.45
 MIN_WORDS_PER_SECOND = 0.9
+MATERIAL_LOW_CONFIDENCE = 0.5  # a word below this must be verified before it is shown on screen
+MIN_CONTRAST_SPAN_S, MAX_CONTRAST_SPAN_S = 2.5, 9.0
+MAX_SIDE_WORDS = 7
+MAX_CLAUSE_GAP_S = 1.2
 
 _TASHKEEL = re.compile(r"[ً-ْٰـ]")
 _PUNCT = re.compile(r"[^\w]+", re.UNICODE)
@@ -61,6 +66,17 @@ _PROCESS_LAST = {"واخيرا", "اخيرا", "finally", "lastly"}
 _CONDITIONALS = {"لو", "اذا", "ولو", "واذا", "if", "when", "كان"}
 _CAUSE = {"عشان", "علشان", "لان", "بسبب", "because", "since"}
 _DEFINE_PAIRS = {("عباره", "عن"), ("معناه", ""), ("means", "that"), ("stands", "for")}
+# contrast / comparison connectives. STRONG pivots are unambiguous; WEAK ones (ambiguous between "but" and "only")
+# count only when the two sides are parallel or exactly one side is negated.
+_PIVOT_SYMBOLIC = {"vs", "versus", "مقابل"}
+_PIVOT_STRONG = {"but", "however", "whereas", "while", "instead", "though", "لكن", "لاكن", "بينما", "بدل", "بدلا", "عكس",
+                 "بالعكس", "بل"} | _PIVOT_SYMBOLIC
+_PIVOT_WEAK = {"بس"}
+_BEFORE_AFTER = {"before": "after", "قبل": "بعد"}
+_NEGATIONS = {"مش", "مو", "ما", "لا", "not", "no", "never", "dont", "cant", "without", "بدون"}
+_INTERJ = {"اه", "اوه", "ايوه", "يعني", "يا", "جماعه", "يلا", "ok", "okay", "so", "well", "um", "uh", "like", "اي"}
+_RIGHT_LEAD = {"من", "than", "of", "ما"}
+_TERMINAL = (".", "?", "!", "؟", "…")
 _FILLERS = {"انت", "انتي", "انتو", "أنت", "you", "ان", "انه"}
 _STOP_EDGE = {"و", "ف", "ب", "ل", "ثم", "and", "the", "a", "of", "to", "that"}
 
@@ -91,6 +107,12 @@ class Candidate:
     points: list[Point]
     score: float
     reasons: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    uncertain: list[dict] = field(default_factory=list)  # materially low-confidence words inside the span
+
+    @property
+    def needs_verification(self) -> bool:
+        return bool(self.uncertain)
 
     def beats(self) -> list[Beat]:
         return [
@@ -300,6 +322,124 @@ def _pair_candidates(kind: str, toks: list[_Tok], idxs: list[int], base: float, 
     return results
 
 
+def _is_pause(toks: list[_Tok], a: int, b: int) -> bool:
+    return toks[b].word.start - toks[a].word.end > MAX_CLAUSE_GAP_S
+
+
+def _trim_edges(side: list[_Tok], lead: frozenset[str] | set[str] = frozenset()) -> list[_Tok]:
+    junk = _STOP_EDGE | _FILLERS | _INTERJ
+    while side and (side[0].norm in junk or side[0].norm in lead):
+        side.pop(0)
+    while side and side[-1].norm in junk:
+        side.pop()
+    return side
+
+
+def _content(side: list[_Tok]) -> set[str]:
+    return {t.norm for t in side if t.norm not in _STOP_EDGE | _FILLERS | _INTERJ and len(t.norm) > 1}
+
+
+def _contrast_sides(toks: list[_Tok], k: int, left_from: int | None = None) -> tuple[list[_Tok], list[_Tok]]:
+    """The clause before and after pivot `k`, bounded by sentence ends, pauses, other connectives and a word cap."""
+    left: list[_Tok] = []
+    j = k - 1
+    floor = left_from if left_from is not None else 0
+    while j >= floor and len(left) < MAX_SIDE_WORDS:
+        if left and (toks[j].word.word.rstrip().endswith(_TERMINAL) or _is_pause(toks, j, j + 1)):
+            break
+        if not left and toks[j].word.word.rstrip().endswith(_TERMINAL):
+            break
+        left.insert(0, toks[j])
+        j -= 1
+    right: list[_Tok] = []
+    j = k + 1
+    while j < len(toks) and len(right) < MAX_SIDE_WORDS:
+        if right and (toks[j].norm in _CAUSE | _PIVOT_STRONG | _PIVOT_WEAK or _is_pause(toks, j - 1, j)):
+            break
+        right.append(toks[j])
+        j += 1
+        if right[-1].word.word.rstrip().endswith(_TERMINAL):
+            break
+    return _trim_edges(left), _trim_edges(right, _RIGHT_LEAD)
+
+
+def _pivots(toks: list[_Tok]) -> list[tuple[int, str, int | None]]:
+    """(token index, strength, start of the left side) for every contrast connective."""
+    out: list[tuple[int, str, int | None]] = []
+    for k, t in enumerate(toks):
+        if t.norm in _PIVOT_STRONG:
+            out.append((k, "strong", None))
+        elif t.norm in _PIVOT_WEAK:
+            out.append((k, "weak", None))
+        elif t.norm in _BEFORE_AFTER.values():
+            for m in range(k - 1, max(k - 12, -1), -1):
+                if _BEFORE_AFTER.get(toks[m].norm) == t.norm and t.word.start - toks[m].word.start <= 8.0:
+                    out.append((k, "strong", m + 1))
+                    break
+        elif t.norm == "rather" and k + 1 < len(toks) and toks[k + 1].norm == "than":
+            out.append((k + 1, "strong", None))
+    return out
+
+
+def _contrast_candidates(toks: list[_Tok]) -> list[Candidate | Rejection]:
+    """contrast_comparison: two meaningful, distinct sides joined by a contrast connective. A connective with one
+    usable side, an ambiguous "but/only", or a span too short or too long fails closed."""
+    results: list[Candidate | Rejection] = []
+    for k, strength, left_from in _pivots(toks):
+        left, right = _contrast_sides(toks, k, left_from)
+        at, end = toks[k].word.start, toks[k].word.end
+        need = 1 if toks[k].norm in _PIVOT_SYMBOLIC else 2
+        if len(left) < need or len(right) < need:
+            results.append(Rejection("too_few_points", "contrast_comparison: one side missing or too short", at, end))
+            continue
+        ls, rs = _content(left), _content(right)
+        if not ls or not rs or len(ls & rs) / max(len(ls | rs), 1) >= 0.8:
+            results.append(Rejection("weak_structure", "contrast_comparison: sides are not distinct", at, end))
+            continue
+        neg_l = any(t.norm in _NEGATIONS for t in left)
+        neg_r = any(t.norm in _NEGATIONS for t in right)
+        parallel = left[0].norm == right[0].norm and len(left[0].norm) > 2
+        if strength == "weak" and not (parallel or neg_l != neg_r):
+            results.append(Rejection("weak_structure", "contrast_comparison: ambiguous connective, sides not parallel", at, end))
+            continue
+        a, b = left[0].i, right[-1].i
+        span = toks[b].word.end - toks[a].word.start
+        if span < MIN_CONTRAST_SPAN_S:
+            results.append(Rejection("too_short", f"contrast_comparison: {span:.1f}s", toks[a].word.start, toks[b].word.end))
+            continue
+        if span > MAX_CONTRAST_SPAN_S:
+            results.append(Rejection("too_long", f"contrast_comparison: {span:.1f}s", toks[a].word.start, toks[b].word.end))
+            continue
+        conf, dens = _confidence(toks, a, b), _density(toks, a, b)
+        if conf < MIN_WORD_CONFIDENCE or dens < MIN_WORDS_PER_SECOND:
+            results.append(Rejection("low_asr_confidence", f"contrast_comparison: conf {conf:.2f}", toks[a].word.start, toks[b].word.end))
+            continue
+        base = 0.68 if strength == "strong" else 0.64
+        score = base + 0.1 * conf + (0.04 if parallel else 0.0) + (0.03 if neg_l != neg_r else 0.0)
+        pts = [
+            Point(" ".join(t.word.word.strip() for t in side), [t.word for t in side], side[0].i, side[-1].i)
+            for side in (left, right)
+        ]
+        reasons = ["contrast_sides", "points=2"] + (["parallel_structure"] if parallel else []) + (
+            ["negated_side"] if neg_l != neg_r else [])
+        results.append(Candidate(
+            kind=KIND_CONTRAST, start=pts[0].start, end=pts[1].end, headline="", headline_words=[], points=pts,
+            score=round(min(score, 0.95), 3), reasons=reasons,
+        ))
+    return results
+
+
+def _annotate_uncertainty(cands: list[Candidate]) -> None:
+    for c in cands:
+        words = [*c.headline_words, *[w for p in c.points for w in p.words]]
+        c.uncertain = [
+            {"word": w.word, "start": round(w.start, 3), "end": round(w.end, 3), "confidence": round(w.confidence, 3)}
+            for w in words if w.confidence < MATERIAL_LOW_CONFIDENCE
+        ]
+        if c.uncertain:
+            c.warnings.append("verify_low_confidence_words")
+
+
 def find_candidates(
     transcript: Transcript, *, window: tuple[float, float] | None = None, max_candidates: int = 3, min_spacing_s: float = 20.0,
 ) -> EligibilityResult:
@@ -325,6 +465,7 @@ def find_candidates(
         found += _group(KIND_OPTIONS, toks, m["cond"], 1, "parallel_options", 0.66)
     found += _pair_candidates(KIND_CAUSE_EFFECT, toks, m["cause"], 0.58, 1)
     found += _pair_candidates(KIND_DEFINITION, toks, m["define"], 0.58, 2)
+    found += _contrast_candidates(toks)
 
     cands = sorted((f for f in found if isinstance(f, Candidate)), key=lambda c: (-c.score, c.start))
     taken: list[Candidate] = []
@@ -334,8 +475,9 @@ def find_candidates(
         taken.append(c)
         if len(taken) >= max_candidates:
             break
+    _annotate_uncertainty(taken)
     result.candidates = sorted(taken, key=lambda c: -c.score)
     result.rejections = [f for f in found if isinstance(f, Rejection)]
     if not result.candidates and not result.rejections:
-        result.rejections.append(Rejection("no_structure", "no enumeration, process, options, cause/effect or definition"))
+        result.rejections.append(Rejection("no_structure", "no enumeration, process, options, cause/effect, definition or contrast"))
     return result

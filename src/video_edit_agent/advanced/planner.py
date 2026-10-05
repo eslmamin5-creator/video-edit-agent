@@ -150,7 +150,7 @@ def plan_shot(
         f"score:{cand.score:.2f}",
     ]
     return AdvancedShotSpec(
-        renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline, beats=cand.beats(),
+        renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline or "VS", beats=cand.beats(),
         layout=SpeakerLayout(
             side="right", rect=speaker_rect, crop_center_x=cx, crop_center_y=cy, crop_zoom=zoom, face_box=face,
             headroom=0.14, corner_radius_px=tokens.card_radius_px, border_px=0 if not tokens.card_border_px else 3,

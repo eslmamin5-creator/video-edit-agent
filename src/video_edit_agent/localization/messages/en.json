@@ -43,6 +43,7 @@
   "adv_kind_parallel_options": "parallel options",
   "adv_kind_cause_effect": "a cause and effect",
   "adv_kind_definition": "a definition",
+  "adv_kind_contrast_comparison": "a contrast between two sides",
   "adv_why_moment": "Why this moment: the speaker explains {kind} with {n} points under the headline \"{headline}\", each point spoken in their own words.",
   "adv_why_treatment": "Why this treatment: the animated explainer draws each point as it is spoken while the speaker stays visible on the {side} at a clear size, then returns to full screen.",
   "adv_err_preview_stale": "The preview is missing or out of date: render a new preview of the latest change before approving.",
