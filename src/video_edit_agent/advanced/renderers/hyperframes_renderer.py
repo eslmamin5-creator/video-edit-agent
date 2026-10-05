@@ -110,70 +110,111 @@ window.__timelines["main"]=tl;
 </script></body></html>"""
 
 
+def _mix_hex(a: str, b: str, p: float) -> str:
+    ca = [int(a.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    return "#{:02X}{:02X}{:02X}".format(*(round(x + (y - x) * p) for x, y in zip(ca, cb, strict=True)))
+
+
 def _layers_composition(spec: AdvancedShotSpec, states: list[dict], font_name: str | None) -> str:
     """Layered-glass composition for a contrast: one tilted glass layer per side, exactly one active at a time.
 
-    No headline and no numbering. The active layer comes forward (scale, glow, accent edge, a progress line that
-    fills while it is spoken) and the other recedes behind it; everything keeps drifting until the exit. Text is the
-    verified spoken wording only. Arabic is never letter-spaced (it would break joining); the shaping is the browser's.
+    No headline, no numbering and no invented text: only the verified spoken wording, plus purely graphic detail
+    (depth ticks, registration marks). The canvas is near-black with the brand base and secondary only as
+    light falloff. The active layer springs forward (overshoot, a short accent pulse, a light sweep) while the other
+    recedes (smaller, dimmer, softly blurred); the whole stage shifts on the pivot and the layers converge just before
+    the exit, so every state maps onto the contrast. Arabic is never letter-spaced; shaping is the browser's.
     """
     W, H = spec.frame
     ex, ey, ew, eh = spec.explainer.px(W, H)
+    sx = spec.layout.rect.px(W, H)[0]
+    overlap = max(ex + ew - sx, 0)  # layers tuck behind the speaker card: one integrated composition
     st, ty = spec.style, spec.typography
     dur = len(states) / spec.fps
     n = len(spec.beats)
-    longest = max((len(b.text) for b in spec.beats), default=1)
-    fs = round(min(ty.beat_px * 1.35, (ew * 0.8) / max(longest * 0.42, 1)))
-    ph = round(eh * (0.62 / max(n, 1)))
-    gap = round(eh * 0.07)
+    dark = _mix_hex(st.background, "#000000", 0.90)
+    pad_r = overlap + round(ew * 0.035)
+    textw = ew - pad_r - round(ew * 0.05)
+    longest_word = max((len(w) for b in spec.beats for w in b.text.split()), default=1)
+    fs = round(min(ty.beat_px * 2.0, textw * 0.96 / max(longest_word * 0.44, 1)))
+    ph = round(eh * (0.80 / max(n, 1)) * 0.72)
+    gap = round(eh * 0.10)
+    top0 = eh * 0.5 - (n * ph + (n - 1) * gap) / 2
     layers = "".join(
-        f'<div class="layer" id="L{b.index}" style="top:{round(eh * 0.5 - (n * ph + (n - 1) * gap) / 2 + b.index * (ph + gap))}px">'
-        f'<div class="plate p2"></div><div class="plate p1"></div>'
-        f'<div class="face"><span class="t">{html.escape(b.text)}</span><i class="prog" id="P{b.index}"></i></div></div>'
+        f'<div class="layer" id="L{b.index}" style="top:{round(top0 + b.index * (ph + gap))}px">'
+        f'<div class="plate p3"></div><div class="plate p2"></div><div class="plate p1"></div>'
+        f'<div class="face"><i class="sweep" id="W{b.index}"></i><i class="tick"></i><i class="tick t2"></i>'
+        f'<span class="reg r1"></span><span class="reg r2"></span>'
+                f'<span class="t">{html.escape(b.text)}</span><i class="prog" id="P{b.index}"></i></div></div>'
         for b in spec.beats
     )
     family = "'VEAShotFont'," if font_name else ""
+    r = st.card_radius_px
     return f"""<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><meta name="viewport" content="width={W}, height={H}"/>
 <script src="gsap.min.js"></script>
 <style>
 {_css_font(Path(font_name) if font_name else None)}
-html,body{{margin:0;background:{st.background};font-family:{family}Tahoma,'Segoe UI',Arial,sans-serif;font-weight:700;}}
+html,body{{margin:0;background:{dark};font-family:{family}Tahoma,'Segoe UI',Arial,sans-serif;font-weight:700;}}
 #root{{position:relative;width:{W}px;height:{H}px;overflow:hidden;}}
-#bg{{position:absolute;inset:0;background:radial-gradient(ellipse 70% 38% at 30% 52%,{st.secondary}55,transparent 70%),linear-gradient({st.background},{st.background_2});}}
-#stage{{position:absolute;left:{ex}px;top:{ey}px;width:{ew}px;height:{eh}px;perspective:1500px;}}
+#bg{{position:absolute;inset:0;background:
+ radial-gradient(ellipse 62% 30% at 22% 46%,{st.secondary}33,transparent 72%),
+ radial-gradient(ellipse 85% 52% at 12% 62%,{st.background}d9,transparent 78%),
+ radial-gradient(ellipse 120% 40% at 50% 112%,{st.background}99,transparent 70%),
+ linear-gradient(172deg,{_mix_hex(st.background, "#000000", 0.80)},{dark} 55%,#020106);}}
+#vig{{position:absolute;inset:0;background:radial-gradient(ellipse 95% 80% at 50% 50%,transparent 55%,rgba(0,0,0,.55));}}
+#stage{{position:absolute;left:{ex}px;top:{ey}px;width:{ew}px;height:{eh}px;perspective:1300px;}}
 .layer{{position:absolute;left:0;width:{ew}px;height:{ph}px;transform-style:preserve-3d;opacity:0;}}
-.plate,.face{{position:absolute;inset:0;border-radius:{st.card_radius_px}px;box-sizing:border-box;}}
-.plate{{border:2px solid {st.secondary}66;background:{st.secondary}14;}}
-.p1{{transform:translate({round(ew * 0.035)}px,{round(ph * 0.13)}px);}}
-.p2{{transform:translate({round(ew * 0.07)}px,{round(ph * 0.26)}px);opacity:.55;}}
-.face{{display:flex;align-items:center;justify-content:center;overflow:hidden;
- background:linear-gradient(135deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:3px solid {st.secondary};
- box-shadow:0 0 0 rgba(0,0,0,0);}}
-.t{{color:{st.text};font-size:{fs}px;line-height:1.25;letter-spacing:0;word-spacing:normal;text-align:center;
- padding:0 {round(ew * 0.06)}px;text-rendering:geometricPrecision;}}
-.prog{{position:absolute;bottom:0;right:0;height:{max(6, round(fs * 0.09))}px;width:0;background:{st.accent};}}
+.plate,.face{{position:absolute;inset:0;border-radius:{r}px;box-sizing:border-box;}}
+.plate{{border:2px solid {st.secondary}80;background:{st.secondary}12;}}
+.p1{{transform:translate({round(ew * 0.045)}px,{round(ph * 0.15)}px);opacity:.75;}}
+.p2{{transform:translate({round(ew * 0.09)}px,{round(ph * 0.30)}px);opacity:.42;}}
+.p3{{transform:translate({round(ew * 0.135)}px,{round(ph * 0.45)}px);opacity:.2;}}
+.face{{display:flex;align-items:center;justify-content:flex-start;overflow:hidden;padding:0 {pad_r}px 0 {round(ew * 0.05)}px;
+ background:linear-gradient(135deg,rgba(255,255,255,.20),rgba(255,255,255,.05) 60%,rgba(126,76,252,.10));
+ border:2px solid {st.secondary}cc;backdrop-filter:blur(6px);}}
+.t{{position:relative;color:{st.text};font-size:{fs}px;line-height:1.12;letter-spacing:0;word-spacing:normal;text-align:right;
+ text-rendering:geometricPrecision;}}
+.prog{{position:absolute;bottom:0;right:0;height:{max(5, round(fs * 0.06))}px;width:0;background:{st.accent};}}
+.tick{{position:absolute;left:{round(ew * 0.05)}px;top:{round(ph * 0.18)}px;width:{round(ew * 0.16)}px;height:2px;background:{st.text}59;}}
+.t2{{top:{round(ph * 0.18) + 14}px;width:{round(ew * 0.08)}px;background:{st.secondary};}}
+.reg{{position:absolute;width:{round(ph * 0.08)}px;height:{round(ph * 0.08)}px;border:2px solid {st.text}55;}}
+.r1{{left:{round(ew * 0.05)}px;bottom:{round(ph * 0.14)}px;border-width:0 0 2px 2px;}}
+.r2{{left:{round(ew * 0.05) + round(ph * 0.08) + 10}px;bottom:{round(ph * 0.14)}px;border-width:0 0 2px 0;}}
+.sweep{{position:absolute;top:0;bottom:0;width:38%;left:-45%;background:linear-gradient(100deg,transparent,{st.accent}55,transparent);opacity:0;}}
 </style></head><body>
 <div id="root" data-composition-id="main" data-width="{W}" data-height="{H}" data-start="0" data-duration="{dur:.3f}">
-<div id="bg"></div><div id="stage">{layers}</div></div>
+<div id="bg"></div><div id="vig"></div><div id="stage">{layers}</div></div>
 <script>
-const S={json.dumps(states)};const fps={spec.fps};const K={spec.motion.intensity};const N={n};
+const S={json.dumps(states)};const fps={spec.fps};const K={spec.motion.intensity};const N={n};const GAP={gap};
+const EXIT={spec.motion.exit_start - spec.window[0]:.4f};
 const ACC={json.dumps(st.accent)},SEC={json.dumps(st.secondary)};
 const tot=Array(N).fill(0);S.forEach(s=>s.b.forEach((v,k)=>{{if(v[2])tot[k]++;}}));
-const act=Array(N).fill(0),done=Array(N).fill(0);
+const act=Array(N).fill(0),vel=Array(N).fill(0),done=Array(N).fill(0),since=Array(N).fill(99);
+const sm=x=>{{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x);}};
 window.__timelines=window.__timelines||{{}};
 const tl=gsap.timeline({{paused:true}});
 S.forEach((s,i)=>{{const t=i/fps;
+ const res=sm((t-(EXIT-0.55))/0.5);               // layers converge just before the exit
+ const lastAct=act[N-1];
+ tl.set("#stage",{{rotationY:-3+6*lastAct,rotationX:1.5-3*lastAct,y:-14*lastAct*K,transformPerspective:1300}},t);  // camera shifts on the pivot
  s.b.forEach((v,k)=>{{
-  act[k]+=(v[2]-act[k])*0.2;if(v[2])done[k]++;
-  const a=act[k],al=v[0],rise=v[1];
-  const drift=Math.sin(t*2.1+k*1.7)*7*K;
-  const rank=(k-(N-1)/2);
-  tl.set("#L"+k,{{opacity:al*(0.5+0.5*a),x:rise*70*K,y:rise*40*K+drift-a*16*K,scale:0.9+0.1*a,
-   rotationY:-15+7*a,rotationX:5-3*a,transformPerspective:1500,zIndex:Math.round(a*10)+k}},t);
+  vel[k]=(vel[k]+(v[2]-act[k])*0.16)*0.74;act[k]+=vel[k];   // spring: overshoots when it takes the foreground
+  since[k]=v[2]&&!(i>0&&S[i-1].b[k][2])?0:since[k]+1;if(v[2])done[k]++;
+  const a=act[k],ac=Math.max(0,Math.min(1.12,a)),al=v[0],rise=v[1];
+  const pulse=Math.exp(-since[k]/7)*(v[2]?1:0);
+  const drift=Math.sin(t*1.9+k*1.7)*6*K, par=(t*8*K)*(k?1.5:1);  // restrained parallax drift
+  const back=1-Math.min(1,ac);
+  const sc=0.84+0.17*ac+0.02*res, y=rise*(k?150:90)*K+drift-ac*22*K+(k?-1:1)*res*GAP*0.22;
+  tl.set("#L"+k,{{opacity:al*(0.42+0.58*Math.min(1,ac)),x:rise*(k?-60:70)*K-par*0.4+ac*14*K,y:y,scale:sc,
+   rotationY:-21+11*Math.min(1,ac),rotationX:6-4*Math.min(1,ac),transformPerspective:1300,zIndex:Math.round(ac*10)+k,
+   filter:"blur("+(back*2.2).toFixed(2)+"px)"}},t);
   const f=document.querySelector("#L"+k+" .face");
-  tl.set(f,{{borderColor:a>0.5?ACC:SEC,boxShadow:"0 "+Math.round(24*a)+"px "+Math.round(70*a)+"px "+SEC+Math.round(15+95*a).toString(16).padStart(2,"0")}},t);
-  tl.set("#P"+k,{{width:(tot[k]?Math.min(1,done[k]/tot[k]):0)*100+"%",opacity:a}},t);}});}});
+  const glow=Math.round(30+60*ac+50*pulse);
+  tl.set(f,{{borderColor:(ac>0.5||pulse>0.15)?"rgba(255,255,255,.62)":"rgba(255,255,255,.18)",boxShadow:"0 "+Math.round(26*ac)+"px "+glow+"px "+SEC+Math.min(255,Math.round(20+110*ac+60*pulse)).toString(16).padStart(2,"0")}},t);
+  tl.set("#W"+k,{{left:(-45+190*Math.min(1,since[k]/16))+"%",opacity:v[2]&&since[k]<16?0.9:0}},t);
+  tl.set("#P"+k,{{width:(tot[k]?Math.min(1,done[k]/tot[k]):0)*100+"%",opacity:Math.min(1,ac)}},t);
+ }});}});
 tl.set("#root",{{}},{dur:.3f});
 window.__timelines["main"]=tl;
 </script></body></html>"""

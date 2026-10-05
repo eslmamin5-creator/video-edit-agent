@@ -2,7 +2,7 @@
 
 Inputs: the *base clip* (the normal rendered footage + audio for exactly the shot window, at the canvas size) and
 the renderer's explainer layer. The compositor owns the speaker: it eases the full-frame speaker into the right-hand
-card (face-safe crop, headroom, deliberate scale), cross-fades the background/explainer layer in underneath, and
+card (face-safe crop, headroom, deliberate scale), reveals the background/explainer layer around it (a mask, not a cross-fade), and
 reverses the move on exit so the cut back to the normal edit is seamless (progress 0 == the untouched base frame).
 """
 from __future__ import annotations
@@ -55,7 +55,9 @@ class ShotCompositor:
         if p <= 1e-4:
             return base
         W, H = self.W, self.H
-        out = (base.astype(np.float32) * (1 - p) + layer.astype(np.float32) * p)
+        # one continuous reframe: the speaker rect shrinks from the full frame into the card and the background layer
+        # shows only outside it, so the full-frame speaker and the small card are never visible together
+        out = layer.astype(np.float32)
         cx, cy, cw, ch = self.card
         rx, ry = round(lerp(0, cx, p)), round(lerp(0, cy, p))
         rw, rh = max(round(lerp(W, cw, p)), 2), max(round(lerp(H, ch, p)), 2)
@@ -103,9 +105,11 @@ class ShotCompositor:
         d.rounded_rectangle((px * s, px * s, w * s - 1 - px * s, h * s - 1 - px * s), radius=max(r - px, 0) * s, fill=0)
         ring = (np.asarray(m.resize((w, h), Image.LANCZOS), dtype=np.float32) / 255.0)[..., None]
         h_, w_ = out[y:y + h, x:x + w].shape[:2]
-        hx = self.spec.style.accent.lstrip('#')
-        col = np.array([int(hx[i:i + 2], 16) for i in (0, 2, 4)], np.float32)
-        out[y:y + h, x:x + w] = out[y:y + h, x:x + w] * (1 - ring[:h_, :w_]) + col * ring[:h_, :w_]
+        hx = self.spec.style.secondary.lstrip('#')
+        sec = np.array([int(hx[i:i + 2], 16) for i in (0, 2, 4)], np.float32)
+        col = sec * 0.45 + 255.0 * 0.55  # translucent glass edge: pale secondary, never the accent
+        a = ring[:h_, :w_] * 0.55
+        out[y:y + h, x:x + w] = out[y:y + h, x:x + w] * (1 - a) + col * a
 
 
 def compose_shot(

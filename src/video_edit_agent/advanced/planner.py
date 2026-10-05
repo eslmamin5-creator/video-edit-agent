@@ -38,6 +38,10 @@ _RADIUS = {"sharp": 10, "soft": 30, "round": 52}
 SPEAKER_W = 0.45  # card width (share of canvas); the explainer takes the rest minus gutters
 GUTTER = 0.04
 CARD_Y, CARD_H = 0.13, 0.74
+# contrast: a wider, shorter speaker panel (room for hands/shoulders) with the explainer layers tucked behind it
+CONTRAST_SPEAKER_W, CONTRAST_CARD_Y, CONTRAST_CARD_H = 0.53, 0.17, 0.66
+CONTRAST_MAX_ZOOM = 1.25
+CONTRAST_EXPLAINER_X, CONTRAST_EXPLAINER_W = 0.04, 0.50
 
 
 def _hex_to_rgb(h: str) -> tuple[int, int, int]:
@@ -97,7 +101,7 @@ def style_tokens(brand: BrandResolution, dna: StyleDNA) -> StyleTokens:
 
 
 def face_safe_crop(
-    face: Box | None, src_size: tuple[int, int], card_aspect: float, headroom: float = 0.14,
+    face: Box | None, src_size: tuple[int, int], card_aspect: float, headroom: float = 0.14, max_zoom: float = 1.6,
 ) -> tuple[float, float, float]:
     """(crop_center_x, crop_center_y, zoom) of the source crop that fills a card of `card_aspect` (w/h).
 
@@ -108,7 +112,7 @@ def face_safe_crop(
     if face is None:
         return 0.5, 0.5, 1.0
     fx, fy, fw, fh = face
-    zoom = min(max(0.21 / max(fh, 1e-3), 1.0), 1.6)
+    zoom = min(max(0.21 / max(fh, 1e-3), 1.0), max_zoom)
     crop_h = sh / zoom
     crop_w = min(crop_h * card_aspect, sw)
     crop_h = crop_w / card_aspect
@@ -118,6 +122,28 @@ def face_safe_crop(
     cy = min(max(top + chn / 2, chn / 2), 1 - chn / 2)
     cx = min(max(fx + fw / 2, cwn / 2), 1 - cwn / 2)
     return round(cx, 4), round(cy, 4), round(zoom, 3)
+
+
+def contrast_layout(
+    face: Box | None, src_size: tuple[int, int], frame: tuple[int, int],
+) -> tuple[Rect, Rect, tuple[float, float, float]]:
+    """(speaker rect, explainer rect, (crop_x, crop_y, zoom)) of a contrast shot."""
+    W, H = frame
+    speaker = Rect(x=round(1 - CONTRAST_SPEAKER_W - 0.03, 4), y=CONTRAST_CARD_Y, w=CONTRAST_SPEAKER_W, h=CONTRAST_CARD_H)
+    explainer = Rect(x=CONTRAST_EXPLAINER_X, y=CONTRAST_CARD_Y, w=CONTRAST_EXPLAINER_W, h=CONTRAST_CARD_H)
+    aspect = (speaker.w * W) / (speaker.h * H)
+    return speaker, explainer, face_safe_crop(face, src_size, aspect, max_zoom=CONTRAST_MAX_ZOOM)
+
+
+def polish_contrast_layout(spec: AdvancedShotSpec) -> AdvancedShotSpec:
+    """Visual-polish revision of an existing contrast spec: only geometry/border change; beats, window, timing,
+    style tokens and provenance are untouched."""
+    base = spec.extra.get("base_size") or list(spec.frame)
+    speaker, explainer, (cx, cy, zoom) = contrast_layout(spec.layout.face_box, (base[0], base[1]), spec.frame)
+    spec.layout.rect, spec.explainer = speaker, explainer
+    spec.layout.crop_center_x, spec.layout.crop_center_y, spec.layout.crop_zoom = cx, cy, zoom
+    spec.layout.border_px = 2
+    return spec
 
 
 def plan_shot(
@@ -139,6 +165,8 @@ def plan_shot(
     cx, cy, zoom = face_safe_crop(face, src_size, card_aspect)
     tokens = style_tokens(brand, dna)
     contrast = cand.kind == KIND_CONTRAST
+    if contrast:
+        speaker_rect, explainer, (cx, cy, zoom) = contrast_layout(face, src_size, frame)
     if contrast:
         tokens.icon_style = ICON_NONE  # a contrast is not an enumeration: no numbering
     head_px, beat_px = typography_to_px(dna, H)
@@ -166,7 +194,7 @@ def plan_shot(
         renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline, beats=cand.beats(),
         layout=SpeakerLayout(
             side="right", rect=speaker_rect, crop_center_x=cx, crop_center_y=cy, crop_zoom=zoom, face_box=face,
-            headroom=0.14, corner_radius_px=tokens.card_radius_px, border_px=0 if not tokens.card_border_px else 3,
+            headroom=0.14, corner_radius_px=tokens.card_radius_px, border_px=0 if not tokens.card_border_px else (2 if contrast else 3),
             shadow=dna.borders_shadows in ("shadow", "both"),
         ),
         explainer=explainer,
