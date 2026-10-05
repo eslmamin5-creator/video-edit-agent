@@ -231,7 +231,7 @@ def test_06h_contrast_plan_is_layered_without_headline_or_numbers():
     assert spec.headline == "" and spec.style.icon_style == "none" and spec.extra["composition"] == "layers"
     page = _layers_composition(spec, [{"h": [1, 0], "b": [[1, 0, 1], [1, 0, 0]]}], None)
     assert "VS" not in page and 'class="n"' not in page and "letter-spacing:0" in page
-    assert "الهوك" in page and "بقية الفيديو" in page and 'data-composition-id="main"' in page
+    assert "الهوك" in page and "بقية<br>الفيديو" in page and 'data-composition-id="main"' in page
 
 
 # ---- 7. reviewable treatment -------------------------------------------------------------------------------------
