@@ -16,6 +16,9 @@ SPEC_VERSION = 1
 ICON_NUMBER = "number"
 ICON_NONE = "none"
 
+COMPOSITION_LIST = "list"  # headline + stacked beat cards (enumerations, processes, ...)
+COMPOSITION_LAYERS = "layers"  # one active glass layer at a time, no headline (contrasts)
+
 
 class Rect(BaseModel):
     """A rectangle in normalized canvas coordinates (0..1)."""
@@ -82,6 +85,7 @@ class StyleTokens(BaseModel):
     text: str = "#FFFFFF"
     muted: str = "#AEB6C4"
     accent: str = "#4C9AFF"
+    secondary: str = "#7C8DB5"  # glass borders / secondary layers / glow
     card_fill: str = "#1F2937"
     card_radius_px: int = 30
     card_border_px: int = 3

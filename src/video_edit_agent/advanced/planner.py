@@ -8,8 +8,10 @@ from __future__ import annotations
 import colorsys
 
 from video_edit_agent.advanced.brand_input import BrandResolution
-from video_edit_agent.advanced.eligibility import Candidate
+from video_edit_agent.advanced.eligibility import KIND_CONTRAST, Candidate
 from video_edit_agent.advanced.spec import (
+    COMPOSITION_LAYERS,
+    COMPOSITION_LIST,
     ICON_NONE,
     ICON_NUMBER,
     AdvancedShotSpec,
@@ -68,6 +70,13 @@ def _is_vivid(h: str) -> bool:
     return s > 0.35 and v > 0.45
 
 
+def _secondary(candidate: str | None, base: str, accent: str) -> str:
+    """Glass-border / glow colour: the brand secondary when it is a vivid colour, else a lifted tint of the base."""
+    if candidate and _is_vivid(candidate) and candidate.upper() != accent.upper():
+        return candidate
+    return _mix(base, "#FFFFFF", 0.42)
+
+
 def style_tokens(brand: BrandResolution, dna: StyleDNA) -> StyleTokens:
     """Colours: brand first; else the vivid colour measured in the approved references; else a neutral blue."""
     c = brand.brand.colors
@@ -80,6 +89,7 @@ def style_tokens(brand: BrandResolution, dna: StyleDNA) -> StyleTokens:
     bg2 = _mix(base, "#FFFFFF", 0.09)
     return StyleTokens(
         background=base, background_2=bg2, text="#FFFFFF", muted=_mix("#FFFFFF", base, 0.35), accent=accent,
+        secondary=_secondary(c.secondary, base, accent),
         card_fill=_mix(base, "#FFFFFF", 0.14), card_radius_px=dna.card_radius_px or _RADIUS.get(dna.card_radius, 30),
         card_border_px=0 if dna.borders_shadows in ("none", "shadow") else 3,
         icon_style=ICON_NUMBER if dna.uses_icons else ICON_NONE, connector=dna.uses_diagrams,
@@ -128,6 +138,9 @@ def plan_shot(
     card_aspect = (speaker_rect.w * W) / (speaker_rect.h * H)
     cx, cy, zoom = face_safe_crop(face, src_size, card_aspect)
     tokens = style_tokens(brand, dna)
+    contrast = cand.kind == KIND_CONTRAST
+    if contrast:
+        tokens.icon_style = ICON_NONE  # a contrast is not an enumeration: no numbering
     head_px, beat_px = typography_to_px(dna, H)
     fam = brand.brand.typography.arabic or (brand.brand.fonts[0] if brand.brand.fonts else "")
 
@@ -137,7 +150,7 @@ def plan_shot(
     entry_start = max(lo, cand.start - entry_s - 0.15)
     entry_end = entry_start + entry_s
     last_end = cand.points[-1].end
-    exit_start = last_end + 0.55
+    exit_start = last_end + (0.9 if contrast else 0.55)  # a contrast keeps moving after the last word
     exit_end = exit_start + entry_s
     if window_limit:
         exit_end = min(exit_end, window_limit[1])
@@ -150,7 +163,7 @@ def plan_shot(
         f"score:{cand.score:.2f}",
     ]
     return AdvancedShotSpec(
-        renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline or "VS", beats=cand.beats(),
+        renderer=renderer, frame=frame, fps=fps, rtl=True, headline=cand.headline, beats=cand.beats(),
         layout=SpeakerLayout(
             side="right", rect=speaker_rect, crop_center_x=cx, crop_center_y=cy, crop_zoom=zoom, face_box=face,
             headroom=0.14, corner_radius_px=tokens.card_radius_px, border_px=0 if not tokens.card_border_px else 3,
@@ -164,7 +177,8 @@ def plan_shot(
             exit_end=round(exit_end, 3), easing=easing, headline_start=round(headline_start, 3),
             headline_enter_s=0.45, beat_enter_s=beat_enter,
         ),
-        extra={"base_size": [src_size[0], src_size[1]]},
+        extra={"base_size": [src_size[0], src_size[1]],
+               "composition": COMPOSITION_LAYERS if contrast else COMPOSITION_LIST},
         provenance=Provenance(
             style_dna_id=dna.dna_id, style_source="approved_refs" if dna.source == "refs" else "neutral",
             brand_name=brand.brand.name, brand_source=brand.source, reasons=reasons, trigger_kind=cand.kind,

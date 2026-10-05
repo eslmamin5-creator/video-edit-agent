@@ -23,7 +23,7 @@ import numpy as np
 from video_edit_agent.advanced.curves import beat_state, frame_count, headline_state
 from video_edit_agent.advanced.fonts import resolve_font
 from video_edit_agent.advanced.renderers.base import AdvancedShotRenderer, RendererUnavailable
-from video_edit_agent.advanced.spec import AdvancedShotSpec
+from video_edit_agent.advanced.spec import COMPOSITION_LAYERS, AdvancedShotSpec
 
 GSAP_ENV = "VEA_GSAP_PATH"  # explicit path to a local gsap.min.js
 _VENDORED = Path(__file__).parent / "assets" / "gsap.min.js"
@@ -62,6 +62,8 @@ def _composition(spec: AdvancedShotSpec, states: list[dict], font_name: str | No
     Every frame's state comes from `advanced.curves` (shared with the Pillow backend and the compositor) and is baked
     into the timeline as per-frame sets, so seeking is exact and the speaker move and the beats stay in lock-step.
     """
+    if spec.extra.get("composition") == COMPOSITION_LAYERS:
+        return _layers_composition(spec, states, font_name)
     W, H = spec.frame
     ex, ey, ew, eh = spec.explainer.px(W, H)
     st, ty = spec.style, spec.typography
@@ -103,6 +105,75 @@ S.forEach((s,i)=>{{const t=i/fps;
  s.b.forEach((v,k)=>{{
   tl.set("#b"+k,{{opacity:v[0],x:-v[1]*SL,borderColor:v[2]?ACC:NONE}},t);
   const n=document.getElementById("n"+k);if(n)tl.set(n,{{backgroundColor:v[2]?ACC:MUTED}},t);}});}});
+tl.set("#root",{{}},{dur:.3f});
+window.__timelines["main"]=tl;
+</script></body></html>"""
+
+
+def _layers_composition(spec: AdvancedShotSpec, states: list[dict], font_name: str | None) -> str:
+    """Layered-glass composition for a contrast: one tilted glass layer per side, exactly one active at a time.
+
+    No headline and no numbering. The active layer comes forward (scale, glow, accent edge, a progress line that
+    fills while it is spoken) and the other recedes behind it; everything keeps drifting until the exit. Text is the
+    verified spoken wording only. Arabic is never letter-spaced (it would break joining); the shaping is the browser's.
+    """
+    W, H = spec.frame
+    ex, ey, ew, eh = spec.explainer.px(W, H)
+    st, ty = spec.style, spec.typography
+    dur = len(states) / spec.fps
+    n = len(spec.beats)
+    longest = max((len(b.text) for b in spec.beats), default=1)
+    fs = round(min(ty.beat_px * 1.35, (ew * 0.8) / max(longest * 0.42, 1)))
+    ph = round(eh * (0.62 / max(n, 1)))
+    gap = round(eh * 0.07)
+    layers = "".join(
+        f'<div class="layer" id="L{b.index}" style="top:{round(eh * 0.5 - (n * ph + (n - 1) * gap) / 2 + b.index * (ph + gap))}px">'
+        f'<div class="plate p2"></div><div class="plate p1"></div>'
+        f'<div class="face"><span class="t">{html.escape(b.text)}</span><i class="prog" id="P{b.index}"></i></div></div>'
+        for b in spec.beats
+    )
+    family = "'VEAShotFont'," if font_name else ""
+    return f"""<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><meta name="viewport" content="width={W}, height={H}"/>
+<script src="gsap.min.js"></script>
+<style>
+{_css_font(Path(font_name) if font_name else None)}
+html,body{{margin:0;background:{st.background};font-family:{family}Tahoma,'Segoe UI',Arial,sans-serif;font-weight:700;}}
+#root{{position:relative;width:{W}px;height:{H}px;overflow:hidden;}}
+#bg{{position:absolute;inset:0;background:radial-gradient(ellipse 70% 38% at 30% 52%,{st.secondary}55,transparent 70%),linear-gradient({st.background},{st.background_2});}}
+#stage{{position:absolute;left:{ex}px;top:{ey}px;width:{ew}px;height:{eh}px;perspective:1500px;}}
+.layer{{position:absolute;left:0;width:{ew}px;height:{ph}px;transform-style:preserve-3d;opacity:0;}}
+.plate,.face{{position:absolute;inset:0;border-radius:{st.card_radius_px}px;box-sizing:border-box;}}
+.plate{{border:2px solid {st.secondary}66;background:{st.secondary}14;}}
+.p1{{transform:translate({round(ew * 0.035)}px,{round(ph * 0.13)}px);}}
+.p2{{transform:translate({round(ew * 0.07)}px,{round(ph * 0.26)}px);opacity:.55;}}
+.face{{display:flex;align-items:center;justify-content:center;overflow:hidden;
+ background:linear-gradient(135deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:3px solid {st.secondary};
+ box-shadow:0 0 0 rgba(0,0,0,0);}}
+.t{{color:{st.text};font-size:{fs}px;line-height:1.25;letter-spacing:0;word-spacing:normal;text-align:center;
+ padding:0 {round(ew * 0.06)}px;text-rendering:geometricPrecision;}}
+.prog{{position:absolute;bottom:0;right:0;height:{max(6, round(fs * 0.09))}px;width:0;background:{st.accent};}}
+</style></head><body>
+<div id="root" data-composition-id="main" data-width="{W}" data-height="{H}" data-start="0" data-duration="{dur:.3f}">
+<div id="bg"></div><div id="stage">{layers}</div></div>
+<script>
+const S={json.dumps(states)};const fps={spec.fps};const K={spec.motion.intensity};const N={n};
+const ACC={json.dumps(st.accent)},SEC={json.dumps(st.secondary)};
+const tot=Array(N).fill(0);S.forEach(s=>s.b.forEach((v,k)=>{{if(v[2])tot[k]++;}}));
+const act=Array(N).fill(0),done=Array(N).fill(0);
+window.__timelines=window.__timelines||{{}};
+const tl=gsap.timeline({{paused:true}});
+S.forEach((s,i)=>{{const t=i/fps;
+ s.b.forEach((v,k)=>{{
+  act[k]+=(v[2]-act[k])*0.2;if(v[2])done[k]++;
+  const a=act[k],al=v[0],rise=v[1];
+  const drift=Math.sin(t*2.1+k*1.7)*7*K;
+  const rank=(k-(N-1)/2);
+  tl.set("#L"+k,{{opacity:al*(0.5+0.5*a),x:rise*70*K,y:rise*40*K+drift-a*16*K,scale:0.9+0.1*a,
+   rotationY:-15+7*a,rotationX:5-3*a,transformPerspective:1500,zIndex:Math.round(a*10)+k}},t);
+  const f=document.querySelector("#L"+k+" .face");
+  tl.set(f,{{borderColor:a>0.5?ACC:SEC,boxShadow:"0 "+Math.round(24*a)+"px "+Math.round(70*a)+"px "+SEC+Math.round(15+95*a).toString(16).padStart(2,"0")}},t);
+  tl.set("#P"+k,{{width:(tot[k]?Math.min(1,done[k]/tot[k]):0)*100+"%",opacity:a}},t);}});}});
 tl.set("#root",{{}},{dur:.3f});
 window.__timelines["main"]=tl;
 </script></body></html>"""

@@ -75,6 +75,7 @@ _PIVOT_WEAK = {"بس"}
 _BEFORE_AFTER = {"before": "after", "قبل": "بعد"}
 _NEGATIONS = {"مش", "مو", "ما", "لا", "not", "no", "never", "dont", "cant", "without", "بدون"}
 _INTERJ = {"اه", "اوه", "ايوه", "يعني", "يا", "جماعه", "يلا", "ok", "okay", "so", "well", "um", "uh", "like", "اي"}
+_LEAD_PREP = {"في", "من", "على", "الي", "عن", "in", "on", "at", "for", "about", "to"}
 _RIGHT_LEAD = {"من", "than", "of", "ما"}
 _TERMINAL = (".", "?", "!", "؟", "…")
 _FILLERS = {"انت", "انتي", "انتو", "أنت", "you", "ان", "انه"}
@@ -381,6 +382,17 @@ def _pivots(toks: list[_Tok]) -> list[tuple[int, str, int | None]]:
     return out
 
 
+def _shared_lead(left: list[_Tok], right: list[_Tok]) -> int:
+    """How many leading tokens (the repeated verb and its preposition) both parallel sides share. They are dropped from
+    the on-screen LABEL only -- the point keeps every spoken word for timing and confidence checks."""
+    n = 0
+    while n < min(len(left), len(right)) - 1 and left[n].norm == right[n].norm and len(left[n].norm) > 2:
+        n += 1
+    while n < min(len(left), len(right)) - 1 and left[n].norm in _LEAD_PREP and right[n].norm in _LEAD_PREP:
+        n += 1
+    return n
+
+
 def _contrast_candidates(toks: list[_Tok]) -> list[Candidate | Rejection]:
     """contrast_comparison: two meaningful, distinct sides joined by a contrast connective. A connective with one
     usable side, an ambiguous "but/only", or a span too short or too long fails closed."""
@@ -416,8 +428,9 @@ def _contrast_candidates(toks: list[_Tok]) -> list[Candidate | Rejection]:
             continue
         base = 0.68 if strength == "strong" else 0.64
         score = base + 0.1 * conf + (0.04 if parallel else 0.0) + (0.03 if neg_l != neg_r else 0.0)
+        lead = _shared_lead(left, right) if parallel else 0
         pts = [
-            Point(" ".join(t.word.word.strip() for t in side), [t.word for t in side], side[0].i, side[-1].i)
+            Point(" ".join(t.word.word.strip() for t in side[lead:]), [t.word for t in side], side[0].i, side[-1].i)
             for side in (left, right)
         ]
         reasons = ["contrast_sides", "points=2"] + (["parallel_structure"] if parallel else []) + (
