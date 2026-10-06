@@ -40,6 +40,13 @@ tests/output/
 !examples/**/*.mp4
 cache/
 
+# Creative Director working state + private benchmark inputs (generated per project; never committed)
+**/creative/store/
+**/creative/requests/
+**/creative/submissions/
+**/micro_previews/
+private-*
+
 # Models
 models/
 *.bin

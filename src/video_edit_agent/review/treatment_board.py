@@ -21,6 +21,7 @@ _STATUS_TEXT = {
 _LOCK_NAMES = {
     locks.TREATMENT_HEADLINE: "Headline that sits with the speaker", locks.TREATMENT_BEHIND: "Text behind the speaker",
     locks.TREATMENT_ADVANCED: "Animated explainer beside the speaker",
+    locks.TREATMENT_DYNAMIC: "Designed creative scene",
 }
 _REMOVE_MOTION = "شيل الحركة دي"
 
@@ -66,6 +67,14 @@ def items(edit_dir: Path) -> list[BoardItem]:
                 p,
             ))
             continue
+        if lk.treatment_type == locks.TREATMENT_DYNAMIC:
+            from video_edit_agent.creative import workflow as dyn
+
+            out.append(BoardItem(
+                lk.treatment_id, _LOCK_NAMES[lk.treatment_type], lk.dynamic.description if lk.dynamic else "",
+                _STATUS_TEXT.get(lk.approval_status, lk.approval_status), dyn.current_preview(review_dir, lk),
+            ))
+            continue
         if lk.approval_status == locks.PENDING:
             p = tpreview.headline_preview_path(review_dir, lk) if lk.treatment_type == locks.TREATMENT_HEADLINE else None
             preview = p if p is not None and p.exists() else None
@@ -92,7 +101,7 @@ def _target_for(review_dir: Path, request: str) -> str:
     if parsed[0] in ("scale_zoom", "remove_motion"):
         return camera_look.TREATMENT_ID
     live = [lk for lk in locks.load_locks(review_dir).locks
-            if lk.approval_status != locks.REJECTED and lk.treatment_type != locks.TREATMENT_ADVANCED]
+            if lk.approval_status != locks.REJECTED and lk.treatment_type not in (locks.TREATMENT_ADVANCED, locks.TREATMENT_DYNAMIC)]
     if not live:
         raise ValueError("There is no headline or text treatment in this video to change.")
     return live[0].treatment_id
@@ -159,6 +168,18 @@ def approve(edit_dir: Path) -> list[str]:
 
             prev = adv.current_preview(review_dir, lk)
             if prev is not None:
+                locks.approve_from_preview(store, lk, prev)
+                approved.append(lk.treatment_id)
+                changed = True
+            continue
+        if lk.approval_status == locks.PENDING and lk.treatment_type == locks.TREATMENT_DYNAMIC:
+            from video_edit_agent.creative import workflow as dyn
+
+            prev = dyn.current_preview(review_dir, lk)
+            if prev is not None and lk.dynamic is not None:
+                from video_edit_agent.creative.scene_store import SceneStore
+
+                SceneStore(review_dir).verify(lk.dynamic, lk.treatment_id)
                 locks.approve_from_preview(store, lk, prev)
                 approved.append(lk.treatment_id)
                 changed = True

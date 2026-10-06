@@ -57,5 +57,14 @@
   "adv_revised": "The shot was changed ({note}). The earlier approval no longer counts: render a new preview and approve it.",
   "adv_err_unrecognised": "I did not understand that. Try: bigger headline, bigger speaker, widen the explainer, calmer motion.",
   "adv_err_not_found": "No advanced shot with that name. Run propose first.",
-  "adv_err_no_project": "This project has not been analysed yet. Run edit --review first so the transcript and edit plan exist."
+  "adv_err_no_project": "This project has not been analysed yet. Run edit --review first so the transcript and edit plan exist.",
+  "creative_status_no_generator": "No creative generator is available here; the stable edit is unchanged.",
+  "creative_status_awaiting_proposals": "Creative Director: waiting for the creative agent's proposals.",
+  "creative_status_no_advanced_scene": "No designed scene is needed in this video; the stable edit is enough.",
+  "creative_status_awaiting_scenes": "Creative Director: scene requests are waiting for the creative agent.",
+  "creative_status_scenes_ready": "Designed scene(s) are ready for your review. Nothing is locked until you approve.",
+  "creative_err_not_found": "No designed scene with that name. Run `creative run` first.",
+  "creative_err_no_brief": "The original brief for this scene was not found, so it cannot be revised.",
+  "creative_revise_submitted": "Revision requested ({id}). Run the same command again once the creative agent has answered.",
+  "creative_rejected": "The designed scene was removed from the edit."
 }

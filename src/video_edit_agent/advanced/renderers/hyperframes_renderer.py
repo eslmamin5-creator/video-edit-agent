@@ -46,19 +46,23 @@ _VENDORED = Path(__file__).parent / "assets" / "gsap.min.js"
 
 
 def _gsap_path() -> Path | None:
-    """Local GSAP only (never a CDN): explicit env var, the vendored copy, or the project-local runtime cache."""
+    """Local GSAP only (never a CDN): explicit env var, the vendored copy, or the shared project-local runtime (this
+    checkout's `.runtime`, or the main checkout's when running in a worktree)."""
+    from video_edit_agent.bootstrap import shared_runtime
+
     env = os.environ.get(GSAP_ENV)
-    local = Path.cwd() / ".runtime" / "vendor" / "gsap" / "node_modules" / "gsap" / "dist" / "gsap.min.js"
-    for p in (Path(env) if env else None, _VENDORED, local):
+    for p in (Path(env) if env else None, _VENDORED):
         if p is not None and p.is_file():
             return p
-    return None
+    return shared_runtime.find_gsap()
 
 
 def _npm_cache(workdir: Path) -> Path:
-    """A stable, project-local npm cache (so the pinned CLI is fetched once, never into the global cache)."""
-    env = os.environ.get("VEA_HF_CACHE")
-    root = Path(env) if env else Path.cwd() / ".runtime" / "hyperframes-cache"
+    """A stable, project-local npm cache shared by every worktree (the pinned CLI is fetched once, never into the
+    global cache)."""
+    from video_edit_agent.bootstrap import shared_runtime
+
+    root = shared_runtime.hyperframes_cache()
     try:
         root.mkdir(parents=True, exist_ok=True)
         return root
@@ -484,7 +488,11 @@ class HyperFramesRenderer(AdvancedShotRenderer):
 
 
 def _read_rgb(path: Path, spec: AdvancedShotSpec) -> Iterator[np.ndarray]:
+    W, H = spec.frame
+    yield from _read_rgb_frames(path, W, H, frame_count(spec))
+
+
+def _read_rgb_frames(path: Path, width: int, height: int, limit: int) -> Iterator[np.ndarray]:
     from video_edit_agent.advanced.pipes import decode_frames
 
-    W, H = spec.frame
-    yield from decode_frames(path, W, H, limit=frame_count(spec))
+    yield from decode_frames(path, width, height, limit=limit)

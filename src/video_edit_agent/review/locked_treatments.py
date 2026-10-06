@@ -33,6 +33,7 @@ from video_edit_agent.advanced.spec import (
     AdvancedShotSpec,
 )
 from video_edit_agent.advanced.spec import TREATMENT_TYPE as TREATMENT_ADVANCED
+from video_edit_agent.creative.models import DynamicCreativeScene
 
 LOCK_FILENAME = "locked_treatments.json"
 RENDERER_VERSION = "1.5.3"
@@ -40,7 +41,8 @@ SCHEMA_VERSION = 1
 
 TREATMENT_HEADLINE = "lower_subject_semantic"
 TREATMENT_BEHIND = "behind_subject_text"
-LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND, TREATMENT_ADVANCED)
+TREATMENT_DYNAMIC = "dynamic_creative_scene"
+LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND, TREATMENT_ADVANCED, TREATMENT_DYNAMIC)
 
 APPROVED = "approved"
 PENDING = "pending_review"
@@ -150,6 +152,7 @@ class LockedTreatment(BaseModel):
     headline: HeadlineRecipe | None = None
     behind: BehindSubjectRecipe | None = None
     advanced: AdvancedShotSpec | None = None  # v0.2.4 `advanced_explainer_shot` recipe (omitted from JSON when unused)
+    dynamic: DynamicCreativeScene | None = None  # v0.2.4 Phase C generated scene (omitted from JSON when unused)
     brand_tokens: dict[str, Any] = Field(default_factory=dict)
     renderer_version: str = RENDERER_VERSION
     locked_from_preview: bool = True
@@ -162,9 +165,11 @@ class LockedTreatment(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
     @property
-    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | AdvancedShotSpec | None:
+    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | AdvancedShotSpec | DynamicCreativeScene | None:
         if self.treatment_type == TREATMENT_ADVANCED:
             return self.advanced
+        if self.treatment_type == TREATMENT_DYNAMIC:
+            return self.dynamic
         return self.headline if self.treatment_type == TREATMENT_HEADLINE else self.behind
 
     @property
@@ -211,6 +216,8 @@ def serialize(store: LockStore) -> str:
     for entry in [*data.get("locks", []), *data.get("history", [])]:
         if entry.get("advanced") is None:
             entry.pop("advanced", None)  # v0.2.3 lock files stay byte-identical
+        if entry.get("dynamic") is None:
+            entry.pop("dynamic", None)  # Phase A/B lock files stay byte-identical
     return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
@@ -423,6 +430,11 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
     if r is None:
         problems.append("locked recipe is missing for its treatment type")
         return problems
+    if isinstance(r, DynamicCreativeScene):
+        problems += _validate_dynamic(r, lock)
+        if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
+            problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+        return problems
     if isinstance(r, AdvancedShotSpec):
         problems += _validate_advanced(r, lock, total_duration)
         if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
@@ -524,6 +536,24 @@ def _validate_multi_state(spec: AdvancedShotSpec) -> list[str]:
             problems.append(f"{tag}: more detail labels than marks")
         if not 0 <= s.background_shift <= 1:
             problems.append(f"{tag}: background shift is outside 0..1")
+    return problems
+
+
+def _validate_dynamic(scene: DynamicCreativeScene, lock: LockedTreatment) -> list[str]:
+    """Structural checks only. Source/asset presence and hashes are verified against the content store at replay."""
+    problems: list[str] = []
+    if not scene.source_sha256:
+        problems.append("locked scene has no persisted source hash")
+    if not scene.recipe_hash or scene.recipe_hash != scene.compute_recipe_hash():
+        problems.append("locked scene recipe hash does not match its contents")
+    if scene.timeline_end <= scene.timeline_start:
+        problems.append("locked scene window is empty")
+    if (scene.timeline_start, scene.timeline_end) != (lock.start, lock.end):
+        problems.append("locked scene window differs from the lock window")
+    if scene.canvas_w <= 0 or scene.canvas_h <= 0 or scene.fps <= 0:
+        problems.append("locked scene canvas is invalid")
+    if scene.backend != "hyperframes":
+        problems.append(f"unsupported scene backend {scene.backend!r}")
     return problems
 
 
@@ -654,6 +684,7 @@ __all__ = [
     "PENDING",
     "REJECTED",
     "TREATMENT_ADVANCED",
+    "TREATMENT_DYNAMIC",
     "BehindSubjectRecipe",
     "HeadlineRecipe",
     "LockStore",

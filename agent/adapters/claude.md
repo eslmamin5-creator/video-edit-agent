@@ -16,3 +16,22 @@ below is additive, not a replacement.
   reply, pass the user's next message to it unchanged, and when it prints
   `AUDIO: <path>` deliver that clip with `SendUserFile` rather than pointing
   the user at `edit/review/audio/`. Ask one thing per turn.
+
+## Creative Director (generation provider)
+
+Claude Code is the first adapter of a provider-neutral creative interface; Python contains no LLM client. A normal
+`videoedit edit` runs the Creative Director pass automatically and hands work over through files under
+`<edit>/review/creative/`:
+
+1. `requests/propose_*.json` -> write `submissions/<same id>.json` (a `ProposalSubmission`). Return zero proposals when
+   the stable edit is enough; that is a valid answer. Consult `src/video_edit_agent/creative/inspiration_library/` as
+   guidance, not templates: do not try to use every idea, and never copy a layout.
+2. `requests/build_*.json` / `revise_*.json` -> write a `SceneSubmission` (HyperFrames HTML). Visible text only from
+   `allowed_text` (verbatim Arabic, never translated or formalized), only brief-supplied assets, no network, local
+   `gsap.min.js`, one paused timeline on `window.__timelines`.
+3. Run `videoedit creative run <video>` to ingest. Previews are shown for approval; after `videoedit creative approve`
+   NOTHING is regenerated: the final render replays the persisted source and fails clearly if a locked artifact is
+   missing or changed. Pre-approval you may revise freely.
+
+Set `VEA_CREATIVE_GENERATOR=claude_code` (or run inside Claude Code) to make the provider available; use
+`--no-creative` on `edit` to skip the pass.

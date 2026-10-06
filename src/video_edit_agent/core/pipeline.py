@@ -168,6 +168,11 @@ def _verify_approved_treatments(
 
             report[lk.treatment_id] = adv_workflow.verify_lock_replay(lk, final=final, final_offset=final_offset)
             continue
+        if lk.treatment_type == locks.TREATMENT_DYNAMIC:
+            from video_edit_agent.creative import replay as dyn_replay
+
+            report[lk.treatment_id] = dyn_replay.verify_lock_replay(lk, final=final, final_offset=final_offset)
+            continue
         frames_ok = Path(lk.locked_preview_path).parent.name == "micro_previews" and Path(lk.locked_preview_path).name.startswith("headline_")
         rep_ = fid.verify_locked_render(
             lk, ass_path=ass_path if lk.headline else None, edl=edl if lk.headline else None,
@@ -444,6 +449,7 @@ def run_pipeline(
     locked_headline = next((lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_HEADLINE), None)
     locked_behind = [lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_BEHIND]
     locked_advanced = [lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_ADVANCED]
+    locked_dynamic = [lk for lk in render_locks if lk.treatment_type == locks.TREATMENT_DYNAMIC]
     behind_subject_windows = [
         (s.timeline_start, s.timeline_end)
         for s in existing_slots
@@ -544,6 +550,11 @@ def run_pipeline(
     if locked_advanced and not plan_only:
         # v0.2.4: an approved advanced shot is replayed from its locked recipe (same function as its preview).
         overlays.extend(_advanced_shot_overlays(locked_advanced, edl, paths.cache_dir / "advanced"))
+    if locked_dynamic and not plan_only:
+        # v0.2.4 Phase C: an approved generated scene is replayed from its persisted source; nothing is regenerated.
+        from video_edit_agent.creative import replay as dyn_replay
+
+        overlays.extend(dyn_replay.dynamic_scene_overlays(locked_dynamic, edl, review_dir, paths.cache_dir / "dynamic"))
     if enable_motion:
         progress("motion")
         try:

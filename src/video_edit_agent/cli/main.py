@@ -117,6 +117,7 @@ def edit(
     no_motion: bool = typer.Option(False, "--no-motion", hidden=True),
     yes: bool = typer.Option(False, "--yes", "--no-review", help="Skip the review step and render straight away."),
     logo_mode: str | None = typer.Option(None, "--logo-mode", hidden=True),
+    no_creative: bool = typer.Option(False, "--no-creative", help="Skip the automatic Creative Director pass."),
 ):
     """Edit a video: analysis, a proposed edit, a short review, then the final MP4.
 
@@ -161,6 +162,11 @@ def edit(
         logo_mode=logo_mode,
         profile=choices.profile,
     )
+
+    if not no_creative and not result.ready_for_final_render and result.review_dir is not None:
+        creative_res = run_creative_for(video)
+        if creative_res is not None and not creative_res.stable_edit_only:
+            console.print(_creative_note(creative_res.status, lang))
 
     if not result.ready_for_final_render and result.review_dir is not None:
         console.print(f"[bold]Ready for your review[/bold] ({choices.profile} style). Nothing has been rendered yet.")
@@ -692,6 +698,212 @@ def advanced_approve(
         console.print(f"[red]{t('adv_err_preview_stale', lang)}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"{t('adv_approved', lang)} (revision {lk.revision})")
+
+
+# ---- creative director / dynamic scenes (v0.2.4 phase C) -----------------------------------------------------
+
+
+def _creative_note(status: str, lang: str) -> str:
+    return t(f"creative_status_{status}", lang)
+
+
+def run_creative_for(video: Path, *, render_previews: bool = True):
+    """The automatic Creative Director pass. Never raises: the stable edit must not depend on it."""
+    from video_edit_agent.creative import auto
+
+    try:
+        paths, review_dir, edl, transcript = _advanced_context_quiet(video)
+        if edl is None:
+            return None
+        return auto.run_creative_pass(review_dir, paths.edit_dir, edl, transcript, render_previews=render_previews)
+    except Exception as exc:  # noqa: BLE001 - optional layer; report, never break the edit
+        console.print(f"[yellow]Creative Director skipped: {exc}[/yellow]")
+        return None
+
+
+def _advanced_context_quiet(video: Path):
+    from video_edit_agent.editorial import edl as edl_io
+    from video_edit_agent.transcription.router import load_transcript
+
+    paths = ProjectPaths.for_source(video)
+    if not paths.edl_json.exists() or not paths.transcript_unified.exists():
+        return paths, paths.edit_dir / "review", None, None
+    return paths, paths.edit_dir / "review", edl_io.load(paths.edl_json), load_transcript(paths.transcript_unified)
+
+
+def _dynamic_locks(review_dir: Path):
+    from video_edit_agent.creative import history
+
+    return history.dynamic_locks(review_dir)
+
+
+def _pick_dynamic(review_dir: Path, treatment: str | None, lang: str):
+    shots = _dynamic_locks(review_dir)
+    if treatment is None and len(shots) == 1:
+        treatment = shots[0].treatment_id
+    chosen = next((s for s in shots if s.treatment_id == treatment), None)
+    if chosen is None:
+        console.print(f"[red]{t('creative_err_not_found', lang)}[/red]")
+        raise typer.Exit(code=1)
+    return chosen
+
+
+creative_app = typer.Typer(help="Creative Director: designed scenes (preview first, then lock).")
+app.add_typer(creative_app, name="creative")
+
+
+@creative_app.command("status")
+def creative_status(video: Path = typer.Argument(..., exists=True, help="The video.")):
+    """Is a creative generator available, and which designed scenes exist?"""
+    from video_edit_agent.creative import capability
+    from video_edit_agent.creative import workflow as dyn
+
+    lang = _lang()
+    review_dir = ProjectPaths.for_source(video).edit_dir / "review"
+    cap = capability.detect(review_dir)
+    console.print(f"generator: {cap.generator or '-'}   previews: {'yes' if cap.can_preview else 'no'}")
+    for r in cap.reasons:
+        console.print(f"  - {r}")
+    for lk in _dynamic_locks(review_dir):
+        fresh = dyn.current_preview(review_dir, lk) is not None
+        console.print(f"{lk.treatment_id}  {lk.approval_status}  {lk.start:.1f}-{lk.end:.1f}s  preview {'current' if fresh else 'missing/stale'}")
+    if not _dynamic_locks(review_dir):
+        console.print(t("creative_status_no_advanced_scene", lang))
+
+
+@creative_app.command("run")
+def creative_run(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    no_preview: bool = typer.Option(False, "--no-preview", help="Do not render micro-previews."),
+):
+    """Run the Creative Director pass now (idempotent; picks up generator submissions)."""
+    lang = _lang()
+    res = run_creative_for(video, render_previews=not no_preview)
+    if res is None:
+        raise typer.Exit(code=1)
+    console.print(_creative_note(res.status, lang))
+    for n in res.notes:
+        console.print(f"  - {n}")
+    for sid in res.scene_ids:
+        console.print(f"  {sid}")
+
+
+@creative_app.command("preview")
+def creative_preview(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    treatment: str | None = typer.Option(None, "--id", help="Scene id."),
+):
+    """(Re)render the micro-preview of the scene's current recipe from its persisted source."""
+    from video_edit_agent.advanced.renderers.base import RendererUnavailable
+    from video_edit_agent.creative import workflow as dyn
+
+    lang = _lang()
+    _, review_dir, edl, _ = _advanced_context(video)
+    lk = _pick_dynamic(review_dir, treatment, lang)
+    try:
+        out = dyn.render_preview(review_dir, lk, edl)
+    except RendererUnavailable as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(t("adv_preview_ready", lang, path=out))
+
+
+@creative_app.command("revise")
+def creative_revise(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    request: str = typer.Argument(..., help="What to change, in your own words."),
+    treatment: str | None = typer.Option(None, "--id", help="Scene id."),
+):
+    """Ask the creative generator for a revision (before approval). The result is ingested on the next run."""
+    import hashlib
+
+    from video_edit_agent.advanced.renderers.base import RendererUnavailable
+    from video_edit_agent.creative import builder
+    from video_edit_agent.creative import workflow as dyn
+    from video_edit_agent.creative.generation import (
+        GenerationRequest,
+        SceneSubmission,
+        resolve_generator,
+    )
+    from video_edit_agent.creative.models import CreativeSceneBrief
+    from video_edit_agent.creative.renderer import HyperFramesSceneRenderer
+
+    lang = _lang()
+    paths, review_dir, edl, _ = _advanced_context(video)
+    lk = _pick_dynamic(review_dir, treatment, lang)
+    scene = lk.dynamic
+    gen = resolve_generator(review_dir)
+    if gen is None:
+        console.print(f"[red]{t('creative_status_no_generator', lang)}[/red]")
+        raise typer.Exit(code=1)
+    brief = None
+    req_dir = review_dir / "creative" / "requests"
+    for f in sorted(req_dir.glob("build_*.json")) if req_dir.is_dir() else []:
+        try:
+            data = GenerationRequest.model_validate_json(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if data.brief is not None and data.brief.brief_id == scene.provenance.brief_id:
+            brief = data.brief
+    if brief is None:
+        console.print(f"[red]{t('creative_err_no_brief', lang)}[/red]")
+        raise typer.Exit(code=1)
+    ident = "revise_" + hashlib.sha256(f"{scene.recipe_hash}|{request}".encode()).hexdigest()[:12]
+    sub = gen.collect(ident)
+    if not isinstance(sub, SceneSubmission):
+        gen.submit(GenerationRequest(
+            request_id=ident, kind="revise", brief=CreativeSceneBrief.model_validate(brief.model_dump()),
+            previous_source_sha256=scene.source_sha256, instructions=request,
+        ))
+        console.print(t("creative_revise_submitted", lang, id=ident))
+        return
+    problems = builder.lint_submission(sub, brief)
+    if problems:
+        console.print(f"[red]{'; '.join(problems)}[/red]")
+        raise typer.Exit(code=1)
+    r = HyperFramesSceneRenderer()
+    runtime = r.runtime_info() if r.is_available() else {}
+    draft = dyn.revise(review_dir, lk.treatment_id, sub, brief, paths.edit_dir, runtime=runtime, change_note=request)
+    console.print(t("adv_revised", lang, note=request))
+    try:
+        console.print(t("adv_preview_ready", lang, path=dyn.render_preview(review_dir, draft, edl)))
+    except RendererUnavailable as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+
+
+@creative_app.command("approve")
+def creative_approve(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    treatment: str | None = typer.Option(None, "--id", help="Scene id."),
+):
+    """Lock the scene exactly as its current preview shows it. After this nothing is regenerated."""
+    from video_edit_agent.creative import workflow as dyn
+    from video_edit_agent.review import locked_treatments as locks
+
+    lang = _lang()
+    review_dir = ProjectPaths.for_source(video).edit_dir / "review"
+    lk = _pick_dynamic(review_dir, treatment, lang)
+    try:
+        out = dyn.approve(review_dir, lk.treatment_id)
+    except (dyn.PreviewStale, locks.LockedTreatmentFidelityError, KeyError) as exc:
+        console.print(f"[red]{t('adv_err_preview_stale', lang)}[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"{t('adv_approved', lang)} (revision {out.revision})")
+
+
+@creative_app.command("reject")
+def creative_reject(
+    video: Path = typer.Argument(..., exists=True, help="The video."),
+    treatment: str | None = typer.Option(None, "--id", help="Scene id."),
+):
+    """Drop a designed scene from the edit."""
+    from video_edit_agent.creative import workflow as dyn
+
+    lang = _lang()
+    review_dir = ProjectPaths.for_source(video).edit_dir / "review"
+    lk = _pick_dynamic(review_dir, treatment, lang)
+    dyn.reject(review_dir, lk.treatment_id)
+    console.print(t("creative_rejected", lang))
 
 
 if __name__ == "__main__":
