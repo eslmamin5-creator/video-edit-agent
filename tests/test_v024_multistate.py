@@ -260,7 +260,7 @@ def test_18_lock_stores_full_recipe(review: Path):
     for s in spec.states:
         assert s.start < s.end and s.transition_in and s.enter_s > 0 and s.elements and s.speaker is not None
     assert lt.validate_lock(lt.load_locks(review).get("adv_ms")) == []
-    assert wf.recipe_hash(spec) == wf.preview_path(review, "adv_ms").with_suffix(".recipe").read_text(encoding="utf-8")
+    assert wf.recipe_hash(spec) == wf.current_preview(review, lt.load_locks(review).get("adv_ms")).with_suffix(".recipe").read_text(encoding="utf-8")
 
 
 def test_19_replay_reads_the_lock_without_replanning(review: Path, monkeypatch):
@@ -327,3 +327,82 @@ def test_22_private_files_not_tracked():
     assert [f for f in files if f.lower().endswith(media) and not f.startswith("examples/")] == []
     assert not [f for f in files if f.split("/")[0] in {"refs", "brand", "scratch", ".runtime"}]
     assert not [f for f in files if "node_modules" in f or f.endswith(("phase-b-test.MOV.mp4.mp4",))]
+
+
+# ---- label / speaker safety (generic layout rule) ---------------------------------------------------------------
+def test_21_primary_label_never_intersects_the_speaker_safe_area():
+    from video_edit_agent.advanced import label_safety as ls
+
+    for segs in (AR3, EN3, NUMBERLESS):
+        spec = _spec(segs)
+        for s in spec.states:
+            lab = ls.label_rect(spec, s)
+            assert lab is not None
+            assert ls.label_clear_of_speaker(spec, s), (s.index, lab, s.speaker.rect)
+            sr, pad = s.speaker.rect, ls.SAFE_PAD
+            assert not (lab.x < sr.right + pad and sr.x - pad < lab.right and lab.y < sr.bottom + pad and sr.y - pad < lab.bottom)
+        assert lt.validate_lock(_lock(spec)) == []
+
+
+def test_22_a_colliding_label_is_resolved_by_the_smallest_speaker_adjustment_and_rtl_is_kept():
+    from video_edit_agent.advanced import label_safety as ls
+
+    spec = _spec()
+    s = spec.states[-1]
+    lab = ls.label_rect(spec, s)
+    s.speaker.rect.y = lab.y + lab.h / 2 - s.speaker.rect.h / 2  # force the card behind the label
+    s.speaker.rect.x = lab.x - 0.05
+    assert not ls.label_clear_of_speaker(spec, s)
+    assert any("safe zone" in p for p in lt.validate_lock(_lock(spec)))  # the validator fails closed on it
+    assert ls.resolve_label_speaker(spec, s)
+    assert ls.label_clear_of_speaker(spec, s)
+    assert ls.label_rect(spec, s) == lab  # the label (RTL right-anchored, same size) did not move or shrink
+
+
+def test_23_planning_does_not_mutate_the_shared_layout_tables():
+    before = copy.deepcopy(planner._MS_BROAD)
+    _spec()
+    assert planner._MS_BROAD == before
+
+
+# ---- revision-aware preview versioning --------------------------------------------------------------------------
+def _fake_preview(review: Path, lock: lt.LockedTreatment) -> Path:
+    p = wf.preview_path(review, lock.treatment_id, lock.advanced)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    p.with_suffix(".recipe").write_text(wf.recipe_hash(lock.advanced), encoding="utf-8")
+    return p
+
+
+def test_24_each_revision_keeps_its_own_preview_and_distinct_path(tmp_path: Path):
+    spec = _spec()
+    r1 = _fake_preview(tmp_path, _lock(spec))
+    spec2 = copy.deepcopy(spec)
+    spec2.states[0].speaker.rect.w += 0.02
+    r2 = _fake_preview(tmp_path, _lock(spec2))
+    assert r1 != r2 and r1.exists() and r2.exists()
+    assert r1.with_suffix(".recipe").read_text(encoding="utf-8") == wf.recipe_hash(spec)
+    assert r2.with_suffix(".recipe").read_text(encoding="utf-8") == wf.recipe_hash(spec2)
+    assert wf.preview_path(tmp_path, "adv_ms", spec) == r1  # deterministic
+
+
+def test_25_approval_binds_to_the_current_revision_and_a_stale_one_is_refused(tmp_path: Path):
+    spec = _spec()
+    r1 = _fake_preview(tmp_path, _lock(spec))
+    spec2 = copy.deepcopy(spec)
+    spec2.states[0].speaker.rect.w += 0.02
+    lt.save_locks(tmp_path, lt.LockStore(locks=[_lock(spec2)]))
+    with pytest.raises(ValueError):  # revision 2 has no preview yet: revision 1's file must not be approvable
+        wf.approve(tmp_path, "adv_ms")
+    r2 = _fake_preview(tmp_path, _lock(spec2))
+    done = wf.approve(tmp_path, "adv_ms")
+    assert Path(done.locked_preview_path) == r2 and r1.exists()
+    # reverting the lock to revision 1's recipe is bound to revision 1's own file
+    lt.save_locks(tmp_path, lt.LockStore(locks=[_lock(spec)]))
+    assert wf.current_preview(tmp_path, lt.load_locks(tmp_path).get("adv_ms")) == r1
+
+
+def test_26_legacy_preview_path_still_works_for_existing_locks(review: Path):
+    lock = lt.load_locks(review).get("adv_ms")
+    assert wf.current_preview(review, lock) == wf.preview_path(review, "adv_ms")  # the pre-existing artifact
+    assert wf.approve(review, "adv_ms").approval_status == lt.APPROVED

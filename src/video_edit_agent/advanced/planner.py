@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import colorsys
 
+from video_edit_agent.advanced import label_safety
 from video_edit_agent.advanced.brand_input import BrandResolution
 from video_edit_agent.advanced.eligibility import KIND_CONTRAST, KIND_MULTI_STATE, Candidate
 from video_edit_agent.advanced.spec import (
@@ -164,13 +165,13 @@ MS_BACKGROUND = (0.25, 0.55, 0.85)
 MS_MAX_ZOOM = 1.25
 MS_N_MARKS = 3
 # state layouts (normalized canvas): explainer field, speaker mode + rect
-_MS_FOCUS = {"explainer": Rect(x=0.04, y=0.30, w=0.42, h=0.40), "mode": "beside", "speaker": Rect(x=0.51, y=0.17, w=0.46, h=0.66)}
+_MS_FOCUS = {"explainer": Rect(x=0.04, y=0.27, w=0.47, h=0.46), "mode": "beside", "speaker": Rect(x=0.545, y=0.17, w=0.43, h=0.66)}
 _MS_DETAIL = {"explainer": Rect(x=0.03, y=0.20, w=0.55, h=0.60), "mode": "beside", "speaker": Rect(x=0.61, y=0.24, w=0.36, h=0.52)}
-_MS_BROAD = {"explainer": Rect(x=0.03, y=0.17, w=0.94, h=0.66), "mode": "inset", "speaker": Rect(x=0.61, y=0.30, w=0.33, h=0.50)}
+_MS_BROAD = {"explainer": Rect(x=0.03, y=0.17, w=0.94, h=0.66), "mode": "inset", "speaker": Rect(x=0.61, y=0.25, w=0.33, h=0.50)}
 # natural surface size (share of the explainer rect) per form
-_MS_FORM_SIZE = {"focus": (0.82, 0.45), "system": (0.94, 0.70), "context": (1.0, 1.0)}
+_MS_FORM_SIZE = {"focus": (0.94, 0.56), "system": (0.94, 0.70), "context": (1.0, 1.0)}
 # abstract marks (centre-relative to the explainer rect): collapsed at the system's core -> arc around it -> nested with it
-_MS_MARKS_CORE = [(0.04, 0.08)] * MS_N_MARKS
+_MS_MARKS_CORE = [(0.0, 0.08)] * MS_N_MARKS
 _MS_MARKS_DETAIL = [(0.04, -0.05), (-0.26, 0.28), (0.32, 0.30)]
 _MS_MARKS_BROAD = [(-0.22, -0.10), (-0.34, 0.10), (-0.10, 0.10)]
 
@@ -205,12 +206,12 @@ def _ms_elements(n: int, active: int, k: float = 1.0) -> list[StateElement]:
                 pos = (-0.22, 0.02, 0.40)
             if form == "focus" and active - j > 1 and not broad:
                 pos = (pos[0] + 0.2 * j, pos[1], pos[2])
-            out.append(StateElement(**base, role=ROLE_PREVIOUS, opacity=0.55 if form == "focus" else 0.8, scale=pos[2], dx=pos[0], dy=pos[1],
+            out.append(StateElement(**base, role=ROLE_PREVIOUS, opacity=0.5 if form == "focus" else 0.72, scale=pos[2], dx=pos[0], dy=pos[1],
                                     depth=-140.0 * k if form == "focus" else -60.0 * k, rot_y=-14.0 * k if form == "focus" else -8.0 * k,
-                                    blur_px=2.4 if form == "focus" else 1.2, emphasis=0.0))
+                                    blur_px=2.8 if form == "focus" else 1.6, emphasis=0.0))
         else:  # upcoming text is never shown before it is spoken
-            sc = 1.25 if form == "context" else 0.9
-            out.append(StateElement(**base, role=ROLE_UPCOMING, opacity=0.0, scale=sc, dx=0.0, dy=0.0 if form != "system" else 0.08,
+            sc = 1.25 if form == "context" else 0.35  # the audience system grows out of the research node's core
+            out.append(StateElement(**base, role=ROLE_UPCOMING, opacity=0.0, scale=sc, dx=0.0, dy=0.0,
                                     depth=-150.0 * k, rot_y=-10.0 * k, blur_px=2.8, emphasis=0.0))
     return out
 
@@ -252,13 +253,13 @@ def plan_multi_state(
     states: list[AdvancedVisualState] = []
     for i, p in enumerate(cand.points):
         lay = _ms_layout(i, n)
-        rect = lay["speaker"]
+        rect = lay["speaker"].model_copy()  # the layout tables are shared constants: never mutate them
         cx, cy, zoom = face_safe_crop(face, src_size, (rect.w * W) / (rect.h * H), max_zoom=MS_MAX_ZOOM)
         m = meta[i] if i < len(meta) else {}
         states.append(AdvancedVisualState(
             index=i, label=p.label, label_source=m.get("label_source", "verbatim"),
             label_source_words=list(m.get("source_words", [])), label_transform=m.get("transform", "none"),
-            start=round(p.start, 3), end=round(p.end, 3), enter_s=beat_enter, transition_in="rise" if i == 0 else "zoom_out" if i == n - 1 else "unfold",
+            start=round(p.start, 3), end=round(p.end, 3), enter_s=beat_enter if i == 0 else max(beat_enter, 0.9), transition_in="rise" if i == 0 else "zoom_out" if i == n - 1 else "unfold",
             rise_dy=0.35, explainer=lay["explainer"],
             speaker=StateSpeaker(mode=lay["mode"], rect=rect, crop_center_x=cx, crop_center_y=cy, crop_zoom=zoom),
             elements=_ms_elements(n, i, 1.0 if dna.depth_progression == "deepening" else 0.5), marks=_ms_marks(i, n), detail_labels=[],
@@ -266,7 +267,7 @@ def plan_multi_state(
         ))
     s0 = states[0]
     reasons = [f"trigger:{cand.kind}", f"points:{n}", f"span:{cand.start:.1f}-{cand.end:.1f}", f"score:{cand.score:.2f}"]
-    return AdvancedShotSpec(
+    spec = AdvancedShotSpec(
         renderer=renderer, frame=frame, fps=fps, rtl=True, headline="", beats=cand.beats(),
         layout=SpeakerLayout(
             side="right", rect=s0.speaker.rect, crop_center_x=s0.speaker.crop_center_x, crop_center_y=s0.speaker.crop_center_y,
@@ -289,6 +290,17 @@ def plan_multi_state(
         ),
         states=states,
     )
+    # layout safety: the primary label keeps a safe zone around the speaker card (smallest adjustment, generic)
+    for st_ in states:
+        before = st_.speaker.rect.model_copy()
+        if not label_safety.resolve_label_speaker(spec, st_):
+            raise ValueError(f"state {st_.index + 1}: the primary label cannot be kept clear of the speaker card")
+        r_ = st_.speaker.rect
+        if (r_.w, r_.h) != (before.w, before.h):  # the card was trimmed: re-fit the face-safe crop to its new aspect
+            st_.speaker.crop_center_x, st_.speaker.crop_center_y, st_.speaker.crop_zoom = face_safe_crop(
+                face, src_size, (r_.w * W) / (r_.h * H), max_zoom=MS_MAX_ZOOM)
+    spec.layout.rect = states[0].speaker.rect
+    return spec
 
 
 def plan_shot(

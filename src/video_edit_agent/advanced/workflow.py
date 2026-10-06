@@ -111,14 +111,37 @@ def render_shot_clip(spec: AdvancedShotSpec, edl: EDL, out: Path, workdir: Path,
     return compose_shot(spec, base, out, renderer, workdir / renderer.name)
 
 
-def preview_path(review_dir: Path, treatment_id: str) -> Path:
-    return Path(review_dir) / "micro_previews" / f"advanced_{treatment_id}.mp4"
+def preview_path(review_dir: Path, treatment_id: str, spec: AdvancedShotSpec | None = None) -> Path:
+    """Where a preview lives. With a `spec` the path is recipe-aware (`advanced_<id>_<hash>.mp4`), so every rendered
+    revision keeps its own review artifact; without one it is the legacy `advanced_<id>.mp4` that earlier previews
+    (and the locks that point at them) use -- those are never renamed or invalidated."""
+    base = Path(review_dir) / "micro_previews"
+    if spec is None:
+        return base / f"advanced_{treatment_id}.mp4"
+    return base / f"advanced_{treatment_id}_{recipe_hash(spec)[:12]}.mp4"
+
+
+def _bound_to(path: Path, spec: AdvancedShotSpec) -> bool:
+    side = path.with_suffix(".recipe")
+    return path.exists() and side.exists() and side.read_text(encoding="utf-8") == recipe_hash(spec)
+
+
+def current_preview(review_dir: Path, lock: locks.LockedTreatment) -> Path | None:
+    """The preview file bound to exactly this lock's current recipe (recipe-aware path first, then the legacy path),
+    or None when there is none (never rendered, or stale after a revision)."""
+    if lock.advanced is None:
+        return None
+    for cand in (preview_path(review_dir, lock.treatment_id, lock.advanced), preview_path(review_dir, lock.treatment_id)):
+        if _bound_to(cand, lock.advanced):
+            return cand
+    return None
 
 
 def render_preview(review_dir: Path, lock: locks.LockedTreatment, edl: EDL) -> Path:
-    """Micro-preview of the shot (only its own window). Binds the file to the recipe it shows."""
+    """Micro-preview of the shot (only its own window). Binds the file to the recipe it shows; earlier revisions'
+    previews are left untouched."""
     assert lock.advanced is not None
-    out = preview_path(review_dir, lock.treatment_id)
+    out = preview_path(review_dir, lock.treatment_id, lock.advanced)
     out.parent.mkdir(parents=True, exist_ok=True)
     sidecar = out.with_suffix(".recipe")
     if sidecar.exists():
@@ -129,9 +152,7 @@ def render_preview(review_dir: Path, lock: locks.LockedTreatment, edl: EDL) -> P
 
 
 def preview_is_current(review_dir: Path, lock: locks.LockedTreatment) -> bool:
-    p = preview_path(review_dir, lock.treatment_id)
-    side = p.with_suffix(".recipe")
-    return bool(lock.advanced) and p.exists() and side.exists() and side.read_text(encoding="utf-8") == recipe_hash(lock.advanced)
+    return current_preview(review_dir, lock) is not None
 
 
 # ---- proposal -------------------------------------------------------------------------------------------------
@@ -233,9 +254,10 @@ def approve(review_dir: Path, treatment_id: str) -> locks.LockedTreatment:
     lk = store.get(treatment_id)
     if lk is None or lk.advanced is None:
         raise KeyError(treatment_id)
-    if not preview_is_current(review_dir, lk):
+    prev = current_preview(review_dir, lk)
+    if prev is None:
         raise ValueError(t("adv_err_preview_stale", "ar"))
-    out = locks.approve_from_preview(store, lk, preview_path(review_dir, treatment_id))
+    out = locks.approve_from_preview(store, lk, prev)
     out.preview_timeline_start = lk.advanced.window[0]
     locks.save_locks(review_dir, store)
     return out
@@ -276,7 +298,7 @@ def verify_lock_replay(lock: locks.LockedTreatment, *, final: Path | None, final
 
 
 __all__ = [
-    "NoEligibleMoment", "Proposal", "StyleApprovalRequired", "approve", "approve_style", "preview_is_current",
+    "NoEligibleMoment", "Proposal", "StyleApprovalRequired", "approve", "approve_style", "current_preview", "preview_is_current",
     "preview_path", "propose", "reasons_text", "recipe_hash", "render_base_clip", "render_preview", "render_shot_clip",
     "revise", "source_to_timeline", "verify_lock_replay",
 ]

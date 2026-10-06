@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from video_edit_agent.advanced import label_safety
 from video_edit_agent.advanced.spec import (
     COMPOSITION_MULTI_STATE,
     ELEMENT_FORMS,
@@ -496,6 +497,8 @@ def _validate_multi_state(spec: AdvancedShotSpec) -> list[str]:
                 problems.append(f"{tag}: explainer region overlaps the speaker")
         elif not (sr.x >= xr.x - 1e-6 and sr.y >= xr.y - 1e-6 and sr.right <= xr.right + 1e-6 and sr.bottom <= xr.bottom + 1e-6):
             problems.append(f"{tag}: inset speaker leaves the explainer field")
+        if all(e.form in ELEMENT_FORMS for e in s.elements) and not label_safety.label_clear_of_speaker(spec, s):
+            problems.append(f"{tag}: the primary label runs into the speaker's safe zone")
         if s.speaker.crop_zoom < 1.0 or not (0 <= s.speaker.crop_center_x <= 1 and 0 <= s.speaker.crop_center_y <= 1):
             problems.append(f"{tag}: speaker crop is invalid")
         if len(s.elements) != len(spec.beats):

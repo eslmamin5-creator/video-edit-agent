@@ -59,11 +59,11 @@ def items(edit_dir: Path) -> list[BoardItem]:
         if lk.treatment_type == locks.TREATMENT_ADVANCED:
             from video_edit_agent.advanced import workflow as adv
 
-            p = adv.preview_path(review_dir, lk.treatment_id)
+            p = adv.current_preview(review_dir, lk)
             out.append(BoardItem(
                 lk.treatment_id, _LOCK_NAMES[lk.treatment_type], " ".join(adv.reasons_text(lk.advanced)) if lk.advanced else "",
                 _STATUS_TEXT.get(lk.approval_status, lk.approval_status),
-                p if (p.exists() and lk.advanced is not None and adv.preview_is_current(review_dir, lk)) else None,
+                p,
             ))
             continue
         if lk.approval_status == locks.PENDING:
@@ -157,8 +157,9 @@ def approve(edit_dir: Path) -> list[str]:
         if lk.approval_status == locks.PENDING and lk.treatment_type == locks.TREATMENT_ADVANCED:
             from video_edit_agent.advanced import workflow as adv
 
-            if adv.preview_is_current(review_dir, lk):
-                locks.approve_from_preview(store, lk, adv.preview_path(review_dir, lk.treatment_id))
+            prev = adv.current_preview(review_dir, lk)
+            if prev is not None:
+                locks.approve_from_preview(store, lk, prev)
                 approved.append(lk.treatment_id)
                 changed = True
             continue
