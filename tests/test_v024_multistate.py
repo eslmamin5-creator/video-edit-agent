@@ -326,7 +326,7 @@ def test_22_private_files_not_tracked():
     media = (".mp4", ".mov", ".mkv", ".webm", ".wav", ".mp3", ".m4a", ".ttf", ".otf", ".woff", ".woff2")
     assert [f for f in files if f.lower().endswith(media) and not f.startswith("examples/")] == []
     assert not [f for f in files if f.split("/")[0] in {"refs", "brand", "scratch", ".runtime"}]
-    assert not [f for f in files if "node_modules" in f or f.endswith(("phase-b-test.MOV.mp4.mp4",))]
+    assert not [f for f in files if "node_modules" in f or f.endswith(("private-benchmark-video.mp4",))]
 
 
 # ---- label / speaker safety (generic layout rule) ---------------------------------------------------------------
