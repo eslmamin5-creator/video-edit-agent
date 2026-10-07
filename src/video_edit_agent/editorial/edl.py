@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from video_edit_agent.core.schemas import EDL
+from video_edit_agent.core.stable_paths import persist_path, resolve_persisted
 
 
 class EDLValidationError(RuntimeError):
@@ -24,9 +25,23 @@ def validate(edl: EDL) -> None:
 
 
 def save(edl: EDL, path: Path) -> None:
+    """Writes the EDL with every source path stable: project-relative (to the folder holding `edit/`) when the media
+    lives there, else a normalized absolute path -- never relative to the current directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(edl.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8")
+    data = edl.model_dump(mode="json")
+    base = Path(path).parent.parent
+    for clip in data.get("clips", []):
+        clip["source_file"] = persist_path(clip["source_file"], base)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def rebase_sources(data: dict, edl_path: Path) -> dict:
+    """Anchors the stored source paths of a loaded EDL document at the project, not at the current directory."""
+    base = Path(edl_path).parent.parent
+    for clip in data.get("clips", []):
+        clip["source_file"] = str(resolve_persisted(clip["source_file"], base))
+    return data
 
 
 def load(path: Path) -> EDL:
-    return EDL.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    return EDL.model_validate(rebase_sources(json.loads(path.read_text(encoding="utf-8")), path))

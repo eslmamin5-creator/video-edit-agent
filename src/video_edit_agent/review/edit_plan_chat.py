@@ -16,14 +16,13 @@ Approval semantics (documented for users in `format_help`):
 """
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
 from video_edit_agent.broll.prompt import NO_TEXT_RULES, REALISM_RULES
 from video_edit_agent.broll.treatment import load_decisions
-from video_edit_agent.core.schemas import EDL
 from video_edit_agent.direction.rhythm import entries
+from video_edit_agent.editorial.edl import load as load_edl
 from video_edit_agent.review import edit_plan as ep
 from video_edit_agent.review import edit_plan_commands as cmd
 from video_edit_agent.review import edit_plan_direction as direction
@@ -130,7 +129,7 @@ def open_edit_plan(
     if existing is not None:
         return _refreshed(existing, edit_dir)
     transcript = apply_corrections(load_transcript(edit_dir / TRANSCRIPT_FILENAME), load_corrections(review_dir))
-    edl = EDL.model_validate(json.loads((edit_dir / EDL_FILENAME).read_text(encoding="utf-8")))
+    edl = load_edl(edit_dir / EDL_FILENAME)
     hook = review_state.load_review_state(review_dir).treatment(text_copy.HOOK_TREATMENT)
     plan = ep.build_edit_plan(
         transcript, edl, load_decisions(review_dir), settled=settled, hook_window=(0.0, HOOK_END_S),
@@ -143,7 +142,7 @@ def open_edit_plan(
 def _refreshed(plan: EditPlan, edit_dir: Path) -> EditPlan:
     review_dir = edit_dir / "review"
     transcript = apply_corrections(load_transcript(edit_dir / TRANSCRIPT_FILENAME), load_corrections(review_dir))
-    edl = EDL.model_validate(json.loads((edit_dir / EDL_FILENAME).read_text(encoding="utf-8")))
+    edl = load_edl(edit_dir / EDL_FILENAME)
     return ep.refresh_context(plan, transcript, edl)
 
 

@@ -4,8 +4,7 @@ Git worktrees of one project each have their own checkout but should share ONE r
 is git-ignored, so a fresh worktree never has it. Discovery therefore looks, in order, at
 
 1. an explicit override (`VEA_RUNTIME_DIR`; the older `VEA_GSAP_PATH` / `VEA_HF_CACHE` keep working),
-2. `<start>/.runtime`,
-3. the `.runtime` of the checkout the worktree belongs to (found through `git rev-parse --git-common-dir`),
+2. `<start>/.runtime`, then the `.runtime` of the checkout this PACKAGE was imported from (not the cwd), 3. the `.runtime` of the checkout the worktree belongs to (found through `git rev-parse --git-common-dir`),
 4. the `.runtime` of any ancestor directory (the `.claude/worktrees/<name>` layout, when git is not usable).
 
 Nothing here hard-codes a path, requires a global install, or downloads anything on its own: a missing piece is
@@ -53,14 +52,36 @@ def common_checkout_root(start: Path | None = None) -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
+def package_checkout_root() -> Path | None:
+    """The source/editable checkout this package was imported from (the folder holding `src/` and `pyproject.toml`),
+    found from the installed package's own location -- never from the current directory. None for a wheel install."""
+    here = Path(__file__).resolve()
+    for parent in list(here.parents)[:6]:
+        if (parent / "pyproject.toml").is_file() and (parent / "src").is_dir():
+            return parent
+    return None
+
+
 def candidate_runtime_dirs(start: Path | None = None) -> list[Path]:
-    """Every place a runtime may live, most specific first, de-duplicated. Existence is NOT checked here."""
+    """Every place a runtime may live, most specific first, de-duplicated. Existence is NOT checked here.
+
+    1. `VEA_RUNTIME_DIR` (explicit),
+    2. `<start>/.runtime` (a project-local runtime, when one is intentionally present; `start` defaults to the cwd),
+    3. the package's own checkout `.runtime` and the main checkout it belongs to (a worktree shares its parent's),
+    4. the main checkout / ancestors of `start` (the project may itself live in a worktree).
+    The user's current directory only ADDS candidates; the package location alone is enough to find the runtime."""
     base = Path(start or Path.cwd()).resolve()
     out: list[Path] = []
     env = os.environ.get(RUNTIME_ENV)
     if env:
         out.append(Path(env))
     out.append(base / RUNTIME_DIRNAME)
+    pkg = package_checkout_root()
+    if pkg is not None:
+        out.append(pkg / RUNTIME_DIRNAME)
+        pkg_main = common_checkout_root(pkg)
+        if pkg_main is not None:
+            out.append(pkg_main / RUNTIME_DIRNAME)
     root = common_checkout_root(base)
     if root is not None:
         out.append(root / RUNTIME_DIRNAME)
@@ -77,12 +98,18 @@ def resolve_runtime_root(start: Path | None = None) -> Path:
     for c in cands:
         if c.is_dir():
             return c
-    root = common_checkout_root(Path(start or Path.cwd()).resolve())
+    base = Path(start or Path.cwd()).resolve()
+    pkg = package_checkout_root()
+    root = common_checkout_root(base) or (common_checkout_root(pkg) if pkg is not None else None) or pkg
     return (root / RUNTIME_DIRNAME) if root is not None else cands[0]
 
 
 def find_gsap(start: Path | None = None) -> Path | None:
-    """A local `gsap.min.js` (never a CDN): the explicit file, else any discovered runtime's vendored copy."""
+    """A local `gsap.min.js` (never a CDN). Order: the runtime override's copy, the legacy explicit file, then every
+    other discovered runtime."""
+    override = os.environ.get(RUNTIME_ENV)
+    if override and (Path(override) / _GSAP_REL).is_file():
+        return Path(override) / _GSAP_REL
     explicit = os.environ.get(GSAP_ENV)
     if explicit and Path(explicit).is_file():
         return Path(explicit)
@@ -146,6 +173,16 @@ def ensure_gsap(start: Path | None = None, *, approved: bool = False) -> Path | 
 
 
 __all__ = [
-    "GSAP_ENV", "HF_CACHE_ENV", "RUNTIME_ENV", "RuntimeReport", "candidate_runtime_dirs", "common_checkout_root",
-    "ensure_gsap", "find_gsap", "hyperframes_cache", "resolve_runtime_root", "runtime_report",
+    "GSAP_ENV",
+    "HF_CACHE_ENV",
+    "RUNTIME_ENV",
+    "RuntimeReport",
+    "candidate_runtime_dirs",
+    "common_checkout_root",
+    "ensure_gsap",
+    "find_gsap",
+    "hyperframes_cache",
+    "package_checkout_root",
+    "resolve_runtime_root",
+    "runtime_report",
 ]

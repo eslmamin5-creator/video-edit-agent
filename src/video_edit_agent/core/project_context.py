@@ -6,6 +6,7 @@ of them assumes a fixed folder layout beside the source video.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,8 +25,8 @@ def find_project_root(source: Path | str, explicit: Path | str | None = None) ->
     (a few levels) to the nearest folder that carries `references/`, `refs/` or
     `brand/`; with none found the video's own folder is the root."""
     if explicit:
-        return Path(explicit)
-    src = Path(source)
+        return Path(os.path.abspath(explicit))
+    src = Path(os.path.abspath(source))  # absolute, so the walk up never depends on how the path was typed
     start = src if src.is_dir() else src.parent
     for i, candidate in enumerate([start, *start.parents]):
         if i > _MAX_ASCENT:

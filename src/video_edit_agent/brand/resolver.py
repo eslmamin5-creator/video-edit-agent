@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from video_edit_agent.brand.kit import BrandKit, UnsafeDestinationError, materialize_fonts
 from video_edit_agent.brand.schema import Brand, BrandColors, BrandLogo, BrandTypography
+from video_edit_agent.core.stable_paths import persist_path
 
 RESOLVER_ENV = "VEA_BRAND_RESOLVER"
 PROFILE_SCHEMA = 1
@@ -277,7 +278,7 @@ def resolve_kit_brand(
         if sub is None:
             request = BrandProfileRequest(
                 request_id=rid, kit_fingerprint=kit.fingerprint, kit_summary=kit.summary(),
-                assets=[{**a.to_dict(), "path": str(a.path)} for a in kit.assets],
+                assets=[{**a.to_dict(), "path": persist_path(a.path, state_dir.parent)} for a in kit.assets],
                 instructions=_INSTRUCTIONS, response_schema=BrandProfileSubmission.model_json_schema(),
             )
             resolver.submit(request)

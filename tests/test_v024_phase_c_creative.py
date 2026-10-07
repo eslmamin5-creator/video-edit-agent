@@ -463,6 +463,7 @@ def test_23_runtime_discovery_needs_no_other_worktree_path(tmp_path, monkeypatch
     gsap.write_text("/* gsap */", encoding="utf-8")
     elsewhere = tmp_path / "unrelated" / "wt"
     elsewhere.mkdir(parents=True)
+    monkeypatch.setattr(sr, "package_checkout_root", lambda: None)  # isolate from the real checkout's runtime
     monkeypatch.setattr(sr, "_git_common_dir", lambda start: main / ".git")
     assert sr.find_gsap(elsewhere) == gsap  # through the repository's common dir, no hard-coded path
     monkeypatch.setattr(sr, "_git_common_dir", lambda start: None)
