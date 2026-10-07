@@ -416,6 +416,16 @@ def run_pipeline(
     memory.source_inventory.append(str(source_video))
     memory.brand = brand.name
     warnings: list[str] = []
+    if project_ctx.brand_source.blocked:
+        # A real brand kit exists but no profile was resolved: stop with a clear reason rather than quietly
+        # editing with the neutral default as if it were the user's brand.
+        reason = (
+            f"brand kit found in {project_ctx.brand_source.folder} but its profile is unresolved "
+            f"({project_ctx.brand_source.status}). " + " ".join(project_ctx.brand_source.notes)
+        )
+        memory.log_rejected(reason)
+        memory.save()
+        return PipelineResult(project_dir=paths.edit_dir, final_output=None, warnings=[reason])
 
     review_dir = paths.edit_dir / "review"
     if review is False and not review_draft and not review_state.is_ready_for_final_render(review_dir):

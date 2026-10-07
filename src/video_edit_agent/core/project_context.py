@@ -55,11 +55,22 @@ def resolve_project_context(
     refs_path: Path | str | list | None = None,
     brand_path: Path | str | None = None,
     brand_name: str | None = None,
+    state_dir: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+    brand_resolver=None,
 ) -> ProjectContext:
     root = find_project_root(source, project_root)
     refs = discover_refs(root, refs_path)
-    brand_source = resolve_brand_source(brand_name, brand_path=brand_path, project_root=root)
-    notes = [f"project root: {root.name}", f"brand source: {brand_source.source}"]
+    if state_dir is None:
+        from video_edit_agent.core.project import ProjectPaths
+
+        paths = ProjectPaths.for_source(Path(source))
+        state_dir, cache_dir = paths.edit_dir, cache_dir or paths.cache_dir
+    brand_source = resolve_brand_source(
+        brand_name, brand_path=brand_path, project_root=root,
+        state_dir=state_dir, cache_dir=cache_dir, resolver=brand_resolver,
+    )
+    notes = [f"project root: {root.name}", f"brand source: {brand_source.source}", *brand_source.notes]
     if not refs.empty:
         notes.append(f"{len(refs.all_files)} reference file(s) from {len(refs.folders)} folder(s)")
     return ProjectContext(project_root=root, refs=refs, brand=brand_source.brand, brand_source=brand_source, notes=notes)

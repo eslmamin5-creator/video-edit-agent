@@ -748,6 +748,9 @@ def run_creative_for(video: Path, *, render_previews: bool = True, choices=None)
             video, project_root=choices.project_root, refs_path=choices.refs_path, brand_path=choices.brand_path,
             brand_name=choices.brand or cfg.brand,
         )
+        if pctx.brand_source.blocked:
+            console.print(f"[yellow]Creative Director skipped: brand kit unresolved ({pctx.brand_source.status})[/yellow]")
+            return None
         cctx = build_creative_context(pctx, paths.edit_dir, review_dir)
         return auto.run_creative_pass(
             review_dir, paths.edit_dir, edl, transcript, render_previews=render_previews, brand=cctx.brand,

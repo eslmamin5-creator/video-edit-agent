@@ -51,6 +51,8 @@ def load_brand_from_dir(folder: Path | str, name: str | None = None) -> Brand:
 
 SOURCE_EXPLICIT = "explicit"
 SOURCE_PROJECT = "project"
+SOURCE_KIT = "project_kit"            # unstructured project brand/ folder, profile resolved + persisted
+SOURCE_KIT_PENDING = "project_kit_unresolved"  # a real kit exists but no profile could be produced (yet)
 SOURCE_BUILTIN = "builtin"
 SOURCE_DEFAULT = "default"
 
@@ -58,8 +60,18 @@ SOURCE_DEFAULT = "default"
 @dataclass(frozen=True)
 class BrandSource:
     brand: Brand
-    source: str            # explicit | project | builtin | default
+    source: str            # explicit | project | project_kit | project_kit_unresolved | builtin | default
     folder: Path | None    # where it was loaded from (None for the neutral default)
+    kit: object | None = None          # the discovered BrandKit (kit tiers only)
+    profile_id: str = ""               # id of the persisted resolved profile (kit tier)
+    profile_path: Path | None = None
+    status: str = "ready"              # ready | awaiting_brand_profile | no_brand_resolver | invalid_brand_profile
+    notes: tuple[str, ...] = ()
+
+    @property
+    def blocked(self) -> bool:
+        """True when a real brand kit exists but no profile was resolved: the neutral default must NOT stand in."""
+        return self.source == SOURCE_KIT_PENDING
 
 
 def resolve_brand_source(
@@ -68,11 +80,18 @@ def resolve_brand_source(
     brand_path: Path | str | None = None,
     project_root: Path | str | None = None,
     builtin_root: Path | None = None,
+    state_dir: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+    resolver=None,
 ) -> BrandSource:
     """Brand precedence: (1) an explicitly supplied brand path, (2) the
-    project-local `brand/` folder, (3) the built-in repo brand profile,
-    (4) the neutral default. An explicit path that holds no profile is an
-    error -- the user pointed at it -- while the other tiers fall through."""
+    project-local `brand/brand.yaml`, (3) the project-local unstructured brand
+    kit (profile resolved by a provider and persisted in the project; needs
+    `state_dir`), (4) the built-in repo brand profile, (5) the neutral default.
+    An explicit path that holds no profile is an error -- the user pointed at
+    it -- while the other tiers fall through. A real kit whose profile cannot
+    be produced blocks (`BrandSource.blocked`) instead of silently using the
+    neutral default."""
     if brand_path:
         base = Path(brand_path)
         for candidate in ([base] + ([base / name] if name else [])):
@@ -83,6 +102,18 @@ def resolve_brand_source(
         local = Path(project_root) / "brand"
         if (local / "brand.yaml").is_file():
             return BrandSource(load_brand_from_dir(local, name), SOURCE_PROJECT, local)
+        if state_dir is not None and local.is_dir():
+            from video_edit_agent.brand.kit import discover_brand_kit
+            from video_edit_agent.brand.resolver import STATUS_READY, resolve_kit_brand
+
+            kit = discover_brand_kit(local)
+            if not kit.empty:
+                res = resolve_kit_brand(kit, state_dir, cache_dir or Path(state_dir) / "cache", resolver=resolver)
+                if res.status == STATUS_READY and res.brand is not None:
+                    return BrandSource(res.brand, SOURCE_KIT, local, kit, res.profile_id, res.profile_path,
+                                       res.status, tuple(res.notes))
+                return BrandSource(DEFAULT_BRAND, SOURCE_KIT_PENDING, local, kit, "", res.request_path,
+                                   res.status, tuple(res.notes))
     if name and name != DEFAULT_BRAND.name:
         return BrandSource(load_brand(name, builtin_root), SOURCE_BUILTIN, brand_dir(name, builtin_root))
     return BrandSource(DEFAULT_BRAND, SOURCE_DEFAULT, None)
@@ -147,6 +178,9 @@ def resolve_fonts_dir(name: str | Brand | None, root: Path | None = None) -> Pat
     render with whatever's already on the system's font path, unchanged."""
     if not name:
         return None
+    if isinstance(name, Brand) and name.fonts_dir:
+        runtime = Path(name.fonts_dir)
+        return runtime if runtime.is_dir() else None
     fonts_dir = _folder(name, root) / "fonts"
     if not fonts_dir.is_dir():
         return None

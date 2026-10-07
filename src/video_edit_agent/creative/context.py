@@ -77,6 +77,22 @@ def build_creative_context(project: ProjectContext, project_dir: Path, review_di
         if ref:
             assets.append(ref)
 
+    # BRAND IDENTITY references (brand guide, brand backgrounds) are kept apart from EDITING STYLE references: they
+    # say who the brand is, not how the edit should move. Only the kit tier carries them.
+    kit = project.brand_source.kit
+    identity: dict = {}
+    if kit is not None:
+        for asset in kit.visual_references[:MAX_REFERENCE_IMAGES]:
+            if asset.path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                ref = _stage(asset.path, project_dir, "brand_reference")
+                if ref:
+                    assets.append(ref)
+        identity = {
+            "brand_guides": [a.rel_path for a in kit.guides],
+            "brand_backgrounds": [a.rel_path for a in kit.visual_references],
+            "logo_candidates": [a.rel_path for a in kit.logos],
+        }
+
     dna = sd.resolve_style(project.project_root, review_dir, [str(p) for p in project.refs.folders] or None)
     dna_dict = dna.model_dump(mode="json")
     refs_names = [p.name for p in project.refs.all_files]
@@ -88,10 +104,15 @@ def build_creative_context(project: ProjectContext, project_dir: Path, review_di
     summary = {
         "references": refs_names,
         "brand_source": project.brand_source.source,
+        "brand_profile_id": project.brand_source.profile_id,
+        "brand_identity_references": identity,
         "assets": [{"role": a.role, "path": a.path, "sha256": a.sha256} for a in assets],
         "style_dna_id": dna.dna_id,
         "style_dna_source": dna.source,
     }
+    tokens = brand_tokens(brand)
+    if project.brand_source.profile_id:
+        tokens["profile_id"] = project.brand_source.profile_id
     return CreativeContext(
-        brand=brand_tokens(brand), assets=assets, style_references=style_refs, style_dna=dna_dict, project_context=summary
+        brand=tokens, assets=assets, style_references=style_refs, style_dna=dna_dict, project_context=summary
     )

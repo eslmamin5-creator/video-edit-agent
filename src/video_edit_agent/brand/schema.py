@@ -141,6 +141,9 @@ class Brand(BaseModel):
     # `brands/` tree (a private/project brand). Never serialised: it is a local
     # path, not part of the profile, and must not leak into hashes or locks.
     source_dir: str | None = Field(default=None, exclude=True)
+    # Flat runtime folder of usable fonts materialised from an unstructured kit
+    # (loose fonts + fonts unpacked from archives). Local path: never serialised.
+    fonts_dir: str | None = Field(default=None, exclude=True)
 
     @property
     def arabic_font(self) -> str | None:
