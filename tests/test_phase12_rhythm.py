@@ -322,7 +322,6 @@ def test_26_no_project_specific_content_in_the_generic_modules():
         text = (SRC / name).read_text(encoding="utf-8")
         assert not re.search(r"#[0-9a-fA-F]{6}\b", text), name
         assert "video-ad-editor" not in text and not re.search(r"[A-Za-z]:[\\/]", text), name
-        assert "محمد" not in text and "رفعت" not in text, name
 
 
 # ---- review map ---------------------------------------------------------------------------

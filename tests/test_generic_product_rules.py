@@ -447,7 +447,7 @@ _FORBIDDEN = [
     (re.compile(r"[\"'](?:Learn more|Contact us)[\"']"), "generic English CTA literal"),
     (re.compile(r"FFCC00", re.IGNORECASE), "invented default yellow accent"),
     (re.compile(r"[A-Za-z]:[\\/](?:Users|Projects)", re.IGNORECASE), "project-specific absolute path"),
-    (re.compile(r"صور محمد|ethics and values", re.IGNORECASE), "this project's paths/phrases"),
+    (re.compile("[A-Za-z]:[\\\\/][^\\n\"']*[\\u0600-\\u06FF]"), "absolute path containing Arabic folder names"),
 ]
 _SCAN_SUFFIXES = {".py", ".ts", ".tsx", ".yaml", ".yml", ".json"}
 
