@@ -78,6 +78,10 @@ class FasterWhisperProvider(TranscriptionProvider):
         self.device = device
         self.compute_type = compute_type
 
+    @property
+    def resolved_model(self) -> str:
+        return self.model_size
+
     def is_available(self, *, offline: bool) -> tuple[bool, str]:
         try:
             import faster_whisper  # noqa: F401

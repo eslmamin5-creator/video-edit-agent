@@ -15,6 +15,11 @@ class TranscriptionUnavailable(RuntimeError):
 class TranscriptionProvider(ABC):
     name: str
 
+    @property
+    def resolved_model(self) -> str | None:
+        """The concrete model this provider would run right now (None when it has no model choice)."""
+        return None
+
     @abstractmethod
     def is_available(self, *, offline: bool) -> tuple[bool, str]:
         """Return (available, reason)."""

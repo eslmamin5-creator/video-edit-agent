@@ -353,6 +353,10 @@ def _brand_logo_overlay(logo_path: Path, brand: Brand, edl: EDL) -> Overlay:
     )
 
 
+def _asr_label(transcript: Transcript) -> str:
+    return f"{transcript.provider}/{transcript.model or 'unrecorded model'}"
+
+
 def run_pipeline(
     source_video: Path,
     *,
@@ -449,24 +453,34 @@ def run_pipeline(
     if transcript_override is not None:
         transcript = transcript_override
         memory.log_decision("Using corrected transcript override; skipped re-transcription")
-    elif (transcript_cache := paths.cache_dir / f"{audio_path.stem}.transcript.json").exists():
-        # an unchanged source (same content hash) is never transcribed twice: an interrupted or repeated run resumes
-        transcript = load_transcript(transcript_cache)
-        transcript_reused = True
-        memory.log_decision("Reused the cached transcript of the unchanged source; skipped re-transcription")
     else:
         router = TranscriptionRouter(
             cfg.transcription, offline=offline, gemini_model=cfg.gemini.transcription_model
         )
-        transcript = router.transcribe(audio_path)
-        save_transcript(transcript, transcript_cache)
+        transcript_cache = paths.cache_dir / f"{audio_path.stem}.transcript.json"
+        cached = load_transcript(transcript_cache) if transcript_cache.exists() else None
+        if cached is not None and router.cache_is_valid(cached):
+            # an unchanged source transcribed by the same provider+model is never transcribed twice: runs resume
+            transcript = cached
+            transcript_reused = True
+            memory.log_decision(
+                f"Reused the cached transcript of the unchanged source ({_asr_label(transcript)}); "
+                "skipped re-transcription"
+            )
+        else:
+            if cached is not None:
+                memory.log_decision(
+                    f"Cached transcript ({_asr_label(cached)}) does not match the current ASR choice; re-transcribing"
+                )
+            transcript = router.transcribe(audio_path)
+            save_transcript(transcript, transcript_cache)
     save_transcript(transcript, paths.transcript_unified)  # raw ASR; corrections stay separate
     corrections = load_corrections(review_dir)
     if corrections:
         transcript = apply_corrections(transcript, corrections)
         memory.log_decision(f"Applied {len(corrections)} persisted transcript correction(s); timing preserved")
     paths.transcript_txt.write_text(transcript.full_text, encoding="utf-8")
-    memory.log_decision(f"Transcribed with provider: {transcript.provider}")
+    memory.log_decision(f"Transcribed with provider: {transcript.provider}, model: {transcript.model or 'unknown'}")
 
     # 4. Take analysis + EDL (word-boundary precise cuts, spec section 11/12)
     progress("edl")

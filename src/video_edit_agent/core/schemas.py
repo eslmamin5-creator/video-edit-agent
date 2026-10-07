@@ -38,6 +38,7 @@ class Transcript(BaseModel):
     this shape; nothing else in the program may branch on `provider`."""
 
     provider: str
+    model: str | None = None  # the model that actually ran (never "auto"); None on legacy transcripts
     language: str = "auto"
     locale: str | None = None
     duration: float = 0.0

@@ -66,7 +66,10 @@ class TranscriptionRouter:
                 errors.append(f"{name}: {reason}")
                 continue
             try:
-                return provider.transcribe(audio_path, language=self.cfg.language, locale=self._locale(self.cfg))
+                transcript = provider.transcribe(audio_path, language=self.cfg.language, locale=self._locale(self.cfg))
+                if transcript.model is None:
+                    transcript.model = provider.resolved_model  # provenance: the model that actually ran
+                return transcript
             except TranscriptionUnavailable as e:
                 errors.append(f"{name}: {e}")
                 continue
@@ -74,6 +77,25 @@ class TranscriptionRouter:
         raise TranscriptionUnavailable(
             "No transcription provider could run. Attempts:\n  " + "\n  ".join(errors)
         )
+
+    def expected_identity(self) -> tuple[str, str | None] | None:
+        """(provider, resolved model) of the provider a transcription run would use now, or None when none could
+        run. Resolved before deciding whether a cached transcript is still valid."""
+        for name in self._candidate_order():
+            provider = self.providers.get(name)
+            if provider is None or (self.offline and name not in OFFLINE_SAFE_PROVIDERS):
+                continue
+            if provider.is_available(offline=self.offline)[0]:
+                return name, provider.resolved_model
+        return None
+
+    def cache_is_valid(self, cached: Transcript) -> bool:
+        """A cached transcript is reusable only if it came from the provider AND model this run would use.
+        Legacy transcripts without model provenance are stale (refreshed once), not an error."""
+        expected = self.expected_identity()
+        if expected is None:
+            return True  # nothing could re-transcribe; resuming from the cache is the only option
+        return (cached.provider, cached.model) == expected
 
     @staticmethod
     def _locale(cfg: TranscriptionConfig) -> str | None:
