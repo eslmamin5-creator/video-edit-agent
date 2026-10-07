@@ -18,28 +18,47 @@ _log = logging.getLogger(__name__)
 # always wins over this policy.
 MODEL_PREFERENCE = ("large-v3", "large-v2", "large-v3-turbo", "medium", "small")
 DEFAULT_MODEL = "small"
+# The Hugging Face repository of each known model (the same ones faster-whisper downloads from). The owner is NOT
+# the same for every model, so it is stated per model rather than assumed.
+MODEL_REPOS = {
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "medium": "Systran/faster-whisper-medium",
+    "small": "Systran/faster-whisper-small",
+}
+
+
+def model_repo(name: str) -> str:
+    """The Hugging Face repo id for a model size (a bare size defaults to the Systran conversion)."""
+    return MODEL_REPOS.get(name, f"Systran/faster-whisper-{name}")
 
 
 def _hub_dirs() -> list[Path]:
+    """The Hugging Face hub cache(s), as huggingface_hub itself resolves them (HF_HUB_CACHE / HF_HOME / default)."""
     dirs: list[Path] = []
-    if os.environ.get("HUGGINGFACE_HUB_CACHE"):
-        dirs.append(Path(os.environ["HUGGINGFACE_HUB_CACHE"]))
-    if os.environ.get("HF_HOME"):
-        dirs.append(Path(os.environ["HF_HOME"]) / "hub")
-    dirs.append(Path.home() / ".cache" / "huggingface" / "hub")
+    try:
+        from huggingface_hub import constants
+
+        dirs.append(Path(constants.HF_HUB_CACHE))
+    except ImportError:
+        for var, sub in (("HUGGINGFACE_HUB_CACHE", ""), ("HF_HOME", "hub")):
+            if os.environ.get(var):
+                dirs.append(Path(os.environ[var]) / sub)
+        dirs.append(Path.home() / ".cache" / "huggingface" / "hub")
     return dirs
 
 
+def _cached(hub: Path, name: str) -> bool:
+    snaps = hub / ("models--" + model_repo(name).replace("/", "--")) / "snapshots"
+    return snaps.is_dir() and any((d / "model.bin").exists() for d in snaps.iterdir() if d.is_dir())
+
+
 def cached_models(hub_dirs: list[Path] | None = None) -> list[str]:
-    """Faster-Whisper model sizes whose weights are present in the local cache."""
-    found: list[str] = []
-    for name in MODEL_PREFERENCE:
-        for hub in hub_dirs if hub_dirs is not None else _hub_dirs():
-            snaps = hub / f"models--Systran--faster-whisper-{name}" / "snapshots"
-            if snaps.is_dir() and any((d / "model.bin").exists() for d in snaps.iterdir() if d.is_dir()):
-                found.append(name)
-                break
-    return found
+    """Model sizes whose weights are already in the local cache, best first. Reads the filesystem only: discovery
+    never contacts the network and never downloads anything."""
+    hubs = hub_dirs if hub_dirs is not None else _hub_dirs()
+    return [name for name in MODEL_PREFERENCE if any(_cached(h, name) for h in hubs)]
 
 
 def select_model(requested: str = "auto", hub_dirs: list[Path] | None = None) -> str:

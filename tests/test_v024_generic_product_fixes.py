@@ -252,3 +252,55 @@ def test_auto_model_prefers_the_best_locally_cached_one(tmp_path):
         (snap / "model.bin").write_bytes(b"w")
     assert fw.select_model("auto", [hub]) == "medium"
     assert fw.select_model("large-v3", [hub]) == "large-v3"  # an explicit choice always wins
+
+
+def _cache_model(hub: Path, repo: str) -> None:
+    snap = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / "rev1"
+    snap.mkdir(parents=True)
+    (snap / "model.bin").write_bytes(b"w")
+
+
+def test_cached_turbo_is_detected_under_its_own_repository_owner(tmp_path):
+    assert fw.model_repo("large-v3-turbo") == "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+    assert fw.model_repo("small") == "Systran/faster-whisper-small"
+    _cache_model(tmp_path, "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+    assert fw.cached_models([tmp_path]) == ["large-v3-turbo"]
+    other = tmp_path / "wrong-owner"  # the turbo weights under the wrong owner are not mistaken for it
+    _cache_model(other, "Systran/faster-whisper-large-v3-turbo")
+    assert fw.cached_models([other]) == []
+
+
+def test_auto_selects_turbo_when_best_cached_and_small_is_the_fallback(tmp_path):
+    only_small = tmp_path / "a"
+    _cache_model(only_small, "Systran/faster-whisper-small")
+    assert fw.select_model("auto", [only_small]) == "small"
+    both = tmp_path / "b"
+    _cache_model(both, "Systran/faster-whisper-small")
+    _cache_model(both, "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+    assert fw.select_model("auto", [both]) == "large-v3-turbo"
+    assert fw.MODEL_PREFERENCE == ("large-v3", "large-v2", "large-v3-turbo", "medium", "small")
+    _cache_model(both, "Systran/faster-whisper-large-v3")
+    assert fw.select_model("auto", [both]) == "large-v3"  # the documented preference order is unchanged
+
+
+def test_explicit_model_wins_over_auto(tmp_path):
+    _cache_model(tmp_path, "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+    assert fw.select_model("medium", [tmp_path]) == "medium"
+    assert fw.FasterWhisperProvider(model="small").model_size == "small"
+
+
+def test_model_discovery_does_not_touch_the_network(tmp_path, monkeypatch):
+    import socket
+
+    def no_network(*_a, **_k):
+        raise AssertionError("model discovery must not use the network")
+
+    monkeypatch.setattr(socket, "socket", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    try:
+        import faster_whisper.utils as fwu
+        monkeypatch.setattr(fwu, "download_model", no_network)
+    except ImportError:
+        pass
+    assert fw.select_model("auto", [tmp_path]) == fw.DEFAULT_MODEL
+    fw.select_model("auto")  # the real cache locations, filesystem only
