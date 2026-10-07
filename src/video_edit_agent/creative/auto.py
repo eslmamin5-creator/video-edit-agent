@@ -172,9 +172,106 @@ def run_creative_pass(
         else:
             lock = dyn.register_scene(review_dir, scene)
         result.scene_ids.append(lock.treatment_id)
-        if render_previews:
+        if render_previews and dyn.current_preview(review_dir, lock) is None:  # resume: never re-render a current preview
             try:
                 dyn.render_preview(review_dir, lock, edl, renderer=renderer)
             except (RendererUnavailable, MicroPreviewError) as exc:
                 result.notes.append(f"{lock.treatment_id}: preview not rendered ({exc})")
     return result
+
+
+# ---- orchestration: advance the state machine as far as the hand-off contract permits ---------------------------
+
+STATUS_FILE = "status.json"
+_WAITING = (AWAITING_PROPOSALS, AWAITING_SCENES)
+DEFAULT_MAX_ROUNDS = 4
+
+
+def status_path(review_dir: Path) -> Path:
+    return Path(review_dir) / "creative" / STATUS_FILE
+
+
+def load_status(review_dir: Path) -> dict | None:
+    """What the last orchestrated pass ended on (None: the Director has not run for this project)."""
+    path = status_path(review_dir)
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _save_status(review_dir: Path, result: CreativePassResult) -> None:
+    if not isinstance(result, CreativePassResult):
+        return
+    path = status_path(review_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"status": result.status, "scene_ids": result.scene_ids, "notes": result.notes}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def run_creative_rounds(*args, max_rounds: int = DEFAULT_MAX_ROUNDS, **kwargs) -> CreativePassResult:
+    """Runs the Director pass repeatedly while it makes progress.
+
+    A generator that answers synchronously advances propose -> build -> preview inside one call; a file hand-off
+    generator stops after the first round (the repeated pass changes nothing) and the next normal run resumes from
+    the persisted requests. Scenes are only ever registered as PENDING: nothing is approved here."""
+    review_dir = Path(args[0] if args else kwargs["review_dir"])
+    last: tuple | None = None
+    result = CreativePassResult(NO_GENERATOR)
+    for _ in range(max(1, max_rounds)):
+        result = run_creative_pass(*args, **kwargs)
+        if not isinstance(result, CreativePassResult):
+            return result
+        signature = (result.status, tuple(result.notes), tuple(result.scene_ids))
+        if result.status not in _WAITING or signature == last:
+            break
+        last = signature
+    _save_status(review_dir, result)
+    return result
+
+
+def apply_revision_submissions(
+    review_dir: Path, project_dir: Path, edl: EDL, *, generator: CreativeGenerator | None = None,
+    renderer: DynamicSceneRenderer | None = None, render_previews: bool = True,
+) -> list[str]:
+    """Ingest generator answers to revision requests (`revise_*`). Idempotent: an answer is applied once, to the
+    scene revision it was asked about; the revised scene is PENDING again and gets a new preview."""
+    review_dir, project_dir = Path(review_dir), Path(project_dir)
+    gen = generator or resolve_generator(review_dir)
+    req_dir = review_dir / "creative" / "requests"
+    if gen is None or not req_dir.is_dir():
+        return []
+    applied: list[str] = []
+    for f in sorted(req_dir.glob("revise_*.json")):
+        try:
+            req = GenerationRequest.model_validate_json(f.read_text(encoding="utf-8"))
+            sub = gen.collect(req.request_id)
+        except ValueError:
+            continue
+        if req.brief is None or not isinstance(sub, SceneSubmission):
+            continue
+        lock = next(
+            (lk for lk in history.dynamic_locks(review_dir)
+             if lk.dynamic is not None and lk.dynamic.provenance.brief_id == req.brief.brief_id
+             and lk.dynamic.source_sha256 == req.previous_source_sha256),
+            None,
+        )
+        if lock is None or lock.approval_status == locks.REJECTED or builder.lint_submission(sub, req.brief):
+            continue
+        try:
+            r_info = renderer
+            if r_info is None:
+                from video_edit_agent.creative.renderer import HyperFramesSceneRenderer
+
+                r_info = HyperFramesSceneRenderer()
+            runtime = r_info.runtime_info() if r_info.is_available() else {}
+        except Exception:  # noqa: BLE001
+            runtime = {}
+        draft = dyn.revise(review_dir, lock.treatment_id, sub, req.brief, project_dir, runtime=runtime, change_note=req.instructions)
+        applied.append(draft.treatment_id)
+        if render_previews:
+            try:
+                dyn.render_preview(review_dir, draft, edl, renderer=renderer)
+            except (RendererUnavailable, MicroPreviewError):
+                pass
+    return applied

@@ -106,6 +106,37 @@ def _plan_again(video: Path, edit_dir: Path) -> None:
     )
 
 
+def _show_review(edit_dir: Path) -> None:
+    """The one review state: removed footage, stable plan, proposed creative scenes (with status and previews)."""
+    from video_edit_agent.review import overview
+
+    data = overview.write(edit_dir)
+    removed = data["removed"]
+    if removed is not None:
+        console.print(f"[bold]Removed from the raw footage[/bold]: {removed['removed_seconds']}s cut in {len(removed['cuts'])} place(s); "
+                      f"{len(removed['kept_pauses'])} pause(s) kept; final length {removed['kept_seconds']}s.")
+    st = data["stable"]
+    console.print(f"[bold]Stable editing[/bold]: camera - {st['camera']}; captions - {st['captions']}.")
+    scenes = data["creative"]["scenes"]
+    if scenes:
+        console.print("[bold]Proposed creative scenes[/bold] (nothing is approved until you say so):")
+        for sc in scenes:
+            console.print(f"  {sc['id']}  {sc['start']}-{sc['end']}s  [bold]{sc['status']}[/bold]")
+            if sc["why"]:
+                console.print(f"    Why: {sc['why']}")
+            console.print(f"    Preview: {sc['preview'] or 'none for the current version (revise or re-run edit)'}")
+    waiting = data["creative"]["waiting"]
+    if waiting:
+        console.print(f"[yellow]Waiting on the creative generator ({waiting['status']}): {'; '.join(waiting['details'])}[/yellow]")
+        console.print(f"  {waiting['resume']}.")
+    if data["creative"]["kept_simple"]:
+        console.print(f"[bold]Kept simple[/bold]: {len(data['creative']['kept_simple'])} moment(s) (see review/editing_plan.md).")
+    if data["blocking"]:
+        console.print(f"[bold]Before the final video[/bold]: approve, reject or remove {', '.join(data['blocking'])}.")
+    console.print(f"Full plan: {edit_dir / 'review' / overview.OVERVIEW_MD}")
+    _show_board(edit_dir)
+
+
 @app.command()
 def edit(
     video: Path = typer.Argument(..., exists=True, help="Path to the video."),
@@ -147,6 +178,13 @@ def edit(
     if setup_choices.load_choices(paths.edit_dir / "review") is not None:
         console.print("Existing project found. Your earlier progress and approved edits are kept; continuing from where it stopped.")
     setup_choices.save_choices(paths.edit_dir / "review", choices)
+    if draft:
+        from video_edit_agent.review import overview
+
+        too_early = overview.draft_readiness(paths.edit_dir, creative_enabled=not no_creative)
+        if too_early:
+            console.print(f"[yellow]{too_early}[/yellow]")
+            raise typer.Exit(code=1)
     console.print(t("analyzing_video", lang))
     if choices.offline:
         console.print(t("offline_mode", lang))
@@ -190,7 +228,7 @@ def edit(
 
     if not result.ready_for_final_render and result.review_dir is not None:
         console.print(f"[bold]Ready for your review[/bold] ({choices.profile} style). Nothing has been rendered yet.")
-        _show_board(paths.edit_dir)
+        _show_review(paths.edit_dir)
         console.print(
             "Ask for a change:  [bold]videoedit revise <video> \"<what you want>\"[/bold]   "
             "Happy with it:  [bold]videoedit approve <video>[/bold]   then run [bold]videoedit edit <video>[/bold] again for the MP4."
@@ -211,24 +249,41 @@ def edit(
 
 @app.command()
 def review(video: Path = typer.Argument(..., exists=True, help="The video (or its edit folder).")):
-    """Show the main treatments, each with its preview and what you can do with it."""
-    _show_board(_project_of(video))
+    """Show the whole editing plan: what was cut, the stable edit, each proposed scene with its preview and status."""
+    _show_review(_project_of(video))
 
 
 @app.command()
 def revise(
     video: Path = typer.Argument(..., exists=True, help="The video (or its edit folder)."),
     request: str = typer.Argument(..., help="What to change, in your own words, e.g. خفف الزوم or كبر الهيدر."),
+    scene: str | None = typer.Option(None, "--id", help="A proposed creative scene to change (its id from the review)."),
 ):
-    """Ask for a change. The old approval no longer counts; a new preview is rendered for you to approve."""
+    """Ask for a change. The old approval no longer counts; a new preview is rendered for you to approve.
+
+    A request about a stable treatment (headline, camera, captions) is applied directly; a request about a proposed
+    creative scene is sent to the Creative Director as a revision (name the scene with --id when there are several)."""
     from video_edit_agent.review import treatment_board as board
 
     edit_dir = _project_of(video)
-    try:
-        board.revise(edit_dir, request)
-    except ValueError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1) from exc
+    live = [lk for lk in _dynamic_locks(edit_dir / "review") if lk.approval_status != "rejected"]
+    if scene is None:
+        try:
+            board.revise(edit_dir, request)
+        except ValueError as exc:
+            if not live or not video.is_file():
+                console.print(f"[red]{exc}[/red]")
+                raise typer.Exit(code=1) from exc
+            if len(live) > 1:
+                ids = ", ".join(lk.treatment_id for lk in live)
+                console.print(f"[yellow]Which creative scene do you mean? Repeat with --id <{ids}>.[/yellow]")
+                raise typer.Exit(code=1) from exc
+            scene = live[0].treatment_id
+    if scene is not None:
+        _revise_dynamic_scene(video, request, scene)
+        run_creative_for(video)
+        _show_review(edit_dir)
+        return
     if video.is_file():
         console.print("Updating the preview...")
         _plan_again(video, edit_dir)
@@ -752,7 +807,8 @@ def run_creative_for(video: Path, *, render_previews: bool = True, choices=None)
             console.print(f"[yellow]Creative Director skipped: brand kit unresolved ({pctx.brand_source.status})[/yellow]")
             return None
         cctx = build_creative_context(pctx, paths.edit_dir, review_dir)
-        return auto.run_creative_pass(
+        auto.apply_revision_submissions(review_dir, paths.edit_dir, edl, render_previews=render_previews)
+        return auto.run_creative_rounds(
             review_dir, paths.edit_dir, edl, transcript, render_previews=render_previews, brand=cctx.brand,
             assets=cctx.assets, style_references=cctx.style_references, style_dna=cctx.style_dna,
             project_context=cctx.project_context,
@@ -856,6 +912,10 @@ def creative_revise(
     treatment: str | None = typer.Option(None, "--id", help="Scene id."),
 ):
     """Ask the creative generator for a revision (before approval). The result is ingested on the next run."""
+    _revise_dynamic_scene(video, request, treatment)
+
+
+def _revise_dynamic_scene(video: Path, request: str, treatment: str | None) -> None:
     import hashlib
 
     from video_edit_agent.advanced.renderers.base import RendererUnavailable
@@ -910,6 +970,8 @@ def creative_revise(
         console.print(t("adv_preview_ready", lang, path=dyn.render_preview(review_dir, draft, edl)))
     except RendererUnavailable as exc:
         console.print(f"[yellow]{exc}[/yellow]")
+
+
 
 
 @creative_app.command("approve")
