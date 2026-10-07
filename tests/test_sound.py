@@ -279,7 +279,7 @@ GENERIC = [
     "direction/rhythm.py", "review/edit_plan_rhythm.py", "direction/camera_timeline.py",
 ]
 FORBIDDEN = [
-    r"#0a3d62", r"#8e44ad", r"#f1c40f", r"video-ad-editor", r"LI-SEP", r"\b38\.94\b",
+    r"#123456", r"#6c3a9c", r"#e5b80b", r"video-ad-editor", r"XQ-SENTINEL", r"\b38\.94\b",
     r"\b45\.38\b", r"\b52\.06\b", r"\b58\.10?\b", r"\b64\.96\b",
 ]
 

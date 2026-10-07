@@ -249,7 +249,7 @@ _TOKEN = re.compile(r"[^\s،,.؟?!:؛;…]+")
 def keyword_options(text: str, limit: int = 3) -> list[str]:
     """Short candidate keywords taken verbatim from `text`: each Latin
     (code-switched) term with the word right after it when that word is an
-    ordinary content word, e.g. `value حقيقية`. Dialect is never translated."""
+    ordinary content word, e.g. `item صحيحة`. Dialect is never translated."""
     tokens = _TOKEN.findall(text)
     found: list[str] = []
     for i, tok in enumerate(tokens):

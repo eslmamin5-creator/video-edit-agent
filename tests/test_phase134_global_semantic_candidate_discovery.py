@@ -216,7 +216,7 @@ def test_18_no_full_render_call():
 
 # ---- 19. C3 / other approved treatments are untouched: existing_treatments is read-only ---------------------------
 def test_19_existing_treatments_is_read_only():
-    existing = [(58.1, 64.96, "behind_subject_text")]
+    existing = [(71.3, 78.16, "behind_subject_text")]
     snapshot = list(existing)
     _top(top_n=5, existing_treatments=existing)
     assert existing == snapshot

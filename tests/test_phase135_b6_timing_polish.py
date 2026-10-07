@@ -1,4 +1,4 @@
-"""Phase 1.3.5: B6 timing polish for `lower_subject_semantic` + 'Five Cs'.
+"""Phase 1.3.5: B6 timing polish for `lower_subject_semantic` + 'Five Qs'.
 Synthetic content only: no project, brand or reference specifics. Builds on the Phase 1.3.1 fixtures
 (`tests/test_phase131_b2_c2.py`) rather than re-deriving them.
 
@@ -34,7 +34,7 @@ WINDOW = (0.0, 12.0)
 
 
 def _b6_comp(**kw):
-    """The accepted 'Five Cs'-style composition (here: the synthetic 'check twice'), the tuned B6 defaults, and
+    """The accepted 'Five Qs'-style composition (here: the synthetic 'check twice'), the tuned B6 defaults, and
     real snap-safe boundaries -- exactly what the real B6 preview script builds."""
     t, edl = _long_edl_and_plan(12.0)
     words = timeline_words(t, edl)
@@ -66,10 +66,9 @@ def test_1_composition_may_exceed_the_spoken_word_span():
 
 # ---- 2. B6 total duration reaches the readable range without a hardcoded fixed duration ----------------------------
 def test_2_total_duration_is_in_the_readable_range_and_not_hardcoded():
-    # The tuned defaults (move_s=0.70, return_s=0.65, text_hold_after_s=1.05) were verified against the real
-    # production transcript/EDL to land the total in the spec's 2.8-3.5s window (see the B6 preview run's own
-    # printed timing: t0..t3 33.5 34.2 36.04 36.69, total=3.190). Here, a word-density fixture close to that real
-    # data (the tighter GOOD fixture, not the sparse whole-clip-interpolated one) reaches the same target window
+    # The tuned defaults (move_s=0.70, return_s=0.65, text_hold_after_s=1.05) are meant to land the total in the
+    # spec's 2.8-3.5s window. Here, a synthetic word-density fixture (the tighter GOOD fixture, not the sparse
+    # whole-clip-interpolated one) reaches the same target window
     # under the tuned defaults, showing it is a reachable outcome of the timing math, not a fixed literal.
     reachable = compose_lower_subject(GOOD, (0.0, 8.0), face_box=FACE, headline_height=_headline_h, head_top=0.28,
                                        stopwords=STOP, pinned_phrase=PHRASE)
@@ -132,8 +131,8 @@ def test_6_camera_ownership_is_exclusive():
 # ---- 7. headline gets a meaningful hold interval ---------------------------------------------------------------------
 def test_7_headline_gets_a_meaningful_hold():
     # Readable-hold width = phrase span + text_in_lead_s - text_in_s + text_hold_after_s (the exact formula
-    # driving headline_in/headline_out below). The real "Five Cs" data lands this at 1.45s, inside the spec's
-    # suggested 1.2-1.8s band (see the executed B6 preview run); here we check the formula holds and that the
+    # driving headline_in/headline_out below). A typical synthetic phrase lands this inside the spec's
+    # suggested 1.2-1.8s band; here we check the formula holds and that the
     # hold is always meaningfully longer than the bare spoken phrase, not the narrow project-specific window.
     comp, *_ = _b6_comp()
     pol = CompositionPolicy()
@@ -199,7 +198,7 @@ def test_13_timeline_is_deterministic():
     assert a.changes == b.changes and a.phrase == b.phrase
 
 
-# ---- 14. the phrase remains verbatim 'Five Cs' (here: the synthetic stand-in phrase, byte for byte) -----------------
+# ---- 14. the phrase remains verbatim 'Five Qs' (here: the synthetic stand-in phrase, byte for byte) -----------------
 def test_14_phrase_stays_verbatim():
     comp, *_ = _b6_comp()
     assert comp.phrase == "check twice"  # not reworded, not translated, not shortened

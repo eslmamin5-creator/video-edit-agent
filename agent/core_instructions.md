@@ -92,7 +92,7 @@ to edit-plan review.
   message as typed** as the second argument for every later turn:
   `videoedit review-chat <edit dir> "<message>"`. Show the printed text in the
   chat as-is; there is no command syntax for the user to learn.
-- The user sees 1-based numbers (`[09] 00:32.82-00:34.74`), the current text,
+- The user sees 1-based numbers (`[09] 00:41.50-00:43.42`), the current text,
   a `Status:` line and the `Low-confidence:` words. Never show internal ids
   such as `s8`. The default view is suspicious-first; the user can ask for
   all segments, only suspicious ones, a range, specific numbers, next/previous.

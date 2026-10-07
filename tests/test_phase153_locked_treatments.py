@@ -240,5 +240,5 @@ def test_19_export_gate_still_wired():
 def test_20_no_project_specific_hardcoding():
     for mod in (lt, fid):
         text = inspect.getsource(mod)
-        for token in ("Five Cs", "five-cs", "haqiqia", "حقيقية"):
+        for token in ("Five Qs", "five-qs", "sahiha", "صحيحة"):
             assert token not in text, f"{token!r} in {mod.__name__}"

@@ -81,7 +81,7 @@ def _lines(text: str) -> list[str]:
 
 def _brand(**captions) -> Brand:
     return Brand.model_validate({
-        "name": "acme", "colors": {"primary": "#0A3D62", "secondary": "#F1F2F6", "accent": "#E58E26"},
+        "name": "acme", "colors": {"primary": "#123456", "secondary": "#F1F2F6", "accent": "#E58E26"},
         "typography": {"arabic": "Acme Arabic Sans", "latin": "Acme Sans"}, "captions": captions,
     })
 
@@ -290,7 +290,7 @@ def test_plate_padding_opacity_and_colour_follow_the_brand_profile():
     # Format: Name, Fontname, Fontsize, Primary, Secondary, Outline(colour), Back, ..., BorderStyle, Outline, Shadow
     assert float(a[16]) == 6 and float(b[16]) == 20  # padding = the box width
     assert int(a[5][2:4], 16) == round((1 - 0.3) * 255) and int(b[5][2:4], 16) == round((1 - 0.9) * 255)  # alpha
-    assert a[5].endswith("623D0A") and b[5].endswith("623D0A")  # the brand's primary #0A3D62, as ASS BGR
+    assert a[5].endswith("563412") and b[5].endswith("563412")  # the brand's primary #123456, as ASS BGR
     assert a[15] == "3"
 
 
@@ -305,7 +305,7 @@ def test_plate_uses_whatever_the_style_says_not_a_fixed_palette():
 def test_generic_caption_modules_hardcode_no_brand_values():
     src = Path(engine.__file__).parent
     text = "\n".join(p.read_text(encoding="utf-8").lower() for p in src.glob("*.py"))
-    for value in ("f1c40f", "0a3d62", "8e44ad", "ibm plex"):
+    for value in ("e5b80b", "123456", "6c3a9c", "ibm plex"):
         assert value not in text.replace("neutral", ""), value
 
 

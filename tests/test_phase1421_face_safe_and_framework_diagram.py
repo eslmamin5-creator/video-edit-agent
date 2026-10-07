@@ -106,7 +106,7 @@ def _words(pairs: list[tuple[str, float, float]]) -> list[TWord]:
     return [TWord(text, start, end) for text, start, end in pairs]
 
 
-# A synthetic "Five Cs"-shaped transcript: an anchor phrase far from any comma-enumeration,
+# A synthetic "Five Qs"-shaped transcript: an anchor phrase far from any comma-enumeration,
 # five concept labels each introduced in its OWN separate clause, no ordinal words at all.
 FIVE_MEMBER_WORDS = _words([
     ("intro", 0.0, 0.4), ("Five", 1.0, 1.3), ("Cs", 1.3, 1.6), ("framework", 1.6, 2.0),
@@ -117,7 +117,7 @@ FIVE_MEMBER_WORDS = _words([
     ("filler", 15.0, 15.4), ("study", 16.0, 16.3), ("epsilon", 16.3, 16.7), ("carefully", 16.7, 17.2),
 ])
 FSTOP = frozenset({"intro", "framework", "filler", "carefully"})
-FIVE_SPEC = FrameworkSpec(anchor="Five Cs", member_terms=("alpha", "beta", "gamma", "delta", "epsilon"))
+FIVE_SPEC = FrameworkSpec(anchor="Five Qs", member_terms=("alpha", "beta", "gamma", "delta", "epsilon"))
 
 
 # ---- 7. framework discovery can span multiple neighbouring transcript clauses ---------------------------------------
@@ -153,7 +153,7 @@ def test_9_every_label_has_source_evidence():
 # ---- 10. missing framework member fails closed -----------------------------------------------------------------
 def test_10_missing_member_fails_closed():
     incomplete = _words([(w.text, w.start, w.end) for w in FIVE_MEMBER_WORDS if w.text != "epsilon"])
-    incomplete_spec = FrameworkSpec(anchor="Five Cs", member_terms=("alpha", "beta", "gamma", "delta", "epsilon"), min_members=5)
+    incomplete_spec = FrameworkSpec(anchor="Five Qs", member_terms=("alpha", "beta", "gamma", "delta", "epsilon"), min_members=5)
     cands = discover_framework_candidates(None, incomplete, [incomplete_spec], stopwords=FSTOP)
     assert cands == []  # 4 of 5 supportable, below min_members=5 -> no partial diagram
 
@@ -175,7 +175,7 @@ def test_11_no_invented_labels():
 
 def test_11b_canonical_evidence_never_invents_a_span():
     spec_with_citation = FrameworkSpec(
-        anchor="Five Cs", member_terms=("alpha", "beta", "gamma", "delta", "zzz_not_spoken"),
+        anchor="Five Qs", member_terms=("alpha", "beta", "gamma", "delta", "zzz_not_spoken"),
         canonical_evidence={"zzz_not_spoken": "approved project glossary, sec. 4"},
     )
     cands = discover_framework_candidates(None, FIVE_MEMBER_WORDS, [spec_with_citation], stopwords=FSTOP)
@@ -195,7 +195,7 @@ def test_12_maximum_five_nodes():
     assert len(cands[0].labels) <= 5
 
 
-# ---- 13. the Five Cs generic pattern works without client-specific hardcoding -------------------------------------------
+# ---- 13. the Five Qs generic pattern works without client-specific hardcoding -------------------------------------------
 def test_13_generic_pattern_no_hardcoded_client_terms():
     import inspect
 

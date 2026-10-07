@@ -30,9 +30,9 @@ from video_edit_agent.transcription.router import load_transcript, save_transcri
 
 S = SegmentReviewStatus
 LINES = [
-    ("إزاي بقى إنت كأجينسي تبقى فاهم إن الـvalues دي حقيقية", 0.0, 6.5),
-    ("ما تكونش آراء شخصية من صاحب البراند نفسه", 6.5, 10.4),
-    ("الأخمس أضلاع خيف سيد", 10.4, 12.3),
+    ("إزاي بقى إنت كمدير تبقى فاهم إن الـitems دي صحيحة", 0.0, 6.5),
+    ("ما تكونش آراء شخصية من صاحب المحل نفسه", 6.5, 10.4),
+    ("الأستة أضلاع خيف سيد", 10.4, 12.3),
     ("أنا بحب الـservice بتاعتكم جدًا", 12.3, 15.0),
     ("ده كلام سليم تمامًا", 15.0, 17.0),
 ]
@@ -98,7 +98,7 @@ def test_review_specific_numbers_only(tmp_path: Path):
 def test_sentence_correction_by_number_persists_and_approves(tmp_path: Path):
     edit = _project(tmp_path)
     open_transcript_review(edit / "review", load_transcript(edit / "transcript_unified.json"))
-    fixed = "الأضلاع الخمس خيرة سيد"
+    fixed = "الأضلاع الستة خيرة سيد"
     reply = _chat(edit).reply(f"الجملة 3: {fixed}")
     assert reply.changed
     saved = corr.load_corrections(edit / "review")
@@ -112,9 +112,9 @@ def test_one_message_can_answer_several_segments_one_per_line(tmp_path: Path):
     """Regression: `9: ...\\n\\n14: ...` used to be stored whole as the text of segment 9."""
     edit = _project(tmp_path, low={2: [2], 3: [1], 4: [0]})
     open_transcript_review(edit / "review", load_transcript(edit / "transcript_unified.json"))
-    reply = _chat(edit).reply("3: الأضلاع الخمس، Five Cs.\n\n4: أنا بحب الـservice جدًا.\n\n5: ده كلام سليم، تمامًا.")
+    reply = _chat(edit).reply("3: الأضلاع الستة، Five Qs.\n\n4: أنا بحب الـservice جدًا.\n\n5: ده كلام سليم، تمامًا.")
     saved = {c.segment_id: c.corrected_text for c in corr.load_corrections(edit / "review")}
-    assert saved == {"s2": "الأضلاع الخمس، Five Cs.", "s3": "أنا بحب الـservice جدًا.", "s4": "ده كلام سليم، تمامًا."}
+    assert saved == {"s2": "الأضلاع الستة، Five Qs.", "s3": "أنا بحب الـservice جدًا.", "s4": "ده كلام سليم، تمامًا."}
     assert not any("\n" in t or re.search(r"\d\s*:", t) for t in saved.values())
     state = rs.load_review_state(edit / "review")
     assert state.unresolved_transcript == []
@@ -135,11 +135,11 @@ def test_a_single_line_reply_with_dot_separated_entries_is_split(tmp_path: Path,
     edit = _project(tmp_path, low={0: [1], 1: [1], 2: [2], 3: [1]})
     open_transcript_review(edit / "review", load_transcript(edit / "transcript_unified.json"))
     reply = _chat(edit).reply(
-        "1 إزاي بقى إنت كأجينسي تبقى فاهم . 2 ما تكونش آراء شخصية ولا لاء . 4 تمام مظبوط . "
+        "1 إزاي بقى إنت كمدير تبقى فاهم . 2 ما تكونش آراء شخصية ولا لاء . 4 تمام مظبوط . "
         "بالنسبة لرقم 3 و5 عايز اسمعهم لاني غير متذكر"
     )
     saved = {c.segment_id: c.corrected_text for c in corr.load_corrections(edit / "review")}
-    assert saved == {"s0": "إزاي بقى إنت كأجينسي تبقى فاهم", "s1": "ما تكونش آراء شخصية ولا لاء"}
+    assert saved == {"s0": "إزاي بقى إنت كمدير تبقى فاهم", "s1": "ما تكونش آراء شخصية ولا لاء"}
     statuses = {d.segment_id: d.status for d in rs.load_review_state(edit / "review").segment_reviews}
     assert statuses == {"s0": S.APPROVED, "s1": S.APPROVED, "s3": S.APPROVED}
     assert made == [3, 5]  # audio only for the segments asked about
@@ -238,7 +238,7 @@ def test_no_chat_action_modifies_the_raw_transcript(tmp_path: Path):
 
 
 @pytest.mark.parametrize("sentence", [
-    "إزاي بقى إنت كأجينسي تبقى فاهم إن الـvalues اللي بتتقال دي حاجات حقيقية؟",
+    "إزاي بقى إنت كمدير تبقى فاهم إن الـitems اللي بتتقال دي حاجات صحيحة؟",
     "مش هيبقى كده خالص يا عم، ده بيتعمل مع الـ brand بتاعنا",
     "we need the زبون to feel it، مش كده؟",
 ])
@@ -374,8 +374,8 @@ GENERIC = ["transcript_chat", "chat_commands", "chat_session", "audio_clip", "co
 def test_generic_modules_hold_no_project_specific_values():
     root = Path(__file__).resolve().parents[1] / "src" / "video_edit_agent" / "review"
     forbidden = [
-        "#0a3d62", "#8e44ad", "#f1c40f", r"\bd:[\\/]", r"\bs0\b", r"\bs4\b",
-        "الـvalues اللي بتتقال", "بس عشان تبدأ تعمل كده", "السيرفس هي قيمة",
+        "#123456", "#6c3a9c", "#e5b80b", r"\bd:[\\/]", r"\bs0\b", r"\bs4\b",
+        "الـitems اللي بتتقال", "بس عشان تبدأ تعمل كده", "السيرفس هي قيمة",
     ]
     for name in GENERIC:
         source = (root / f"{name}.py").read_text(encoding="utf-8").lower()
@@ -428,14 +428,14 @@ def test_hook_copy_stays_pending_after_its_source_segment_is_approved(tmp_path: 
     rs.record_text_treatment(review, plan.review)
     rs.approve_visual(review, "hook_title", None)
 
-    _chat(edit).reply("1: إزاي بقى إنت كأجينسي تبقى فاهم إن الـvalues دي حقيقية")  # transcript approved
+    _chat(edit).reply("1: إزاي بقى إنت كمدير تبقى فاهم إن الـitems دي صحيحة")  # transcript approved
     state = rs.load_review_state(review)
     plan = _hook(state, corr.apply_corrections(load_transcript(edit / "transcript_unified.json"), corr.load_corrections(review)))
     hook = plan.review
     assert hook.copy_status is ApprovalStatus.PENDING_REVIEW
     assert hook.approved_copy is None and hook.placeholder_used_in_preview is True
     assert state.treatment("hook_title").visual_status is ApprovalStatus.APPROVED
-    assert "الـvalues" not in (plan.spec.text if plan.spec else "")  # the sentence is never auto-promoted
+    assert "الـitems" not in (plan.spec.text if plan.spec else "")  # the sentence is never auto-promoted
 
 
 def test_a_rewrite_is_only_proposed_until_the_user_approves_it(tmp_path: Path):
@@ -457,7 +457,7 @@ def test_correcting_a_segment_withdraws_transcript_derived_hook_copy(tmp_path: P
     transcript = load_transcript(edit / "transcript_unified.json")
     rs.record_text_treatment(review, _hook(ReviewApprovalState(), transcript).review)
     assert rs.load_review_state(review).hook_copy_status == "approved"
-    _chat(edit).reply("في الجملة 1 غير الـvalues إلى القيم")
+    _chat(edit).reply("في الجملة 1 غير الـitems إلى القيم")
     assert rs.load_review_state(review).hook_copy_status == "pending_review"
 
 

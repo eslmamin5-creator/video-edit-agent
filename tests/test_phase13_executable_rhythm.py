@@ -394,7 +394,7 @@ def test_21_the_review_state_equals_the_executable_state():
 
 
 # 22 ----------------------------------------------------------------------------------------
-FORBIDDEN = [r"#0a3d62", r"#8e44ad", r"#f1c40f", r"video-ad-editor", r"LI-SEP", r"value\s+حقيقية", r"\b15\.94\b",
+FORBIDDEN = [r"#123456", r"#6c3a9c", r"#e5b80b", r"video-ad-editor", r"XQ-SENTINEL", r"item\s+صحيحة", r"\b15\.94\b",
              r"\b25\.42\b", r"\b9\.48\b"]
 GENERIC = ["direction/camera_timeline.py", "direction/rhythm.py", "direction/camera.py", "direction/suitability.py", "review/edit_plan_rhythm.py",
            "render/reframe.py"]

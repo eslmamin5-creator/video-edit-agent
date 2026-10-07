@@ -254,7 +254,7 @@ def test_logic_modules_contain_no_project_specific_values():
     root = Path(text_copy.__file__).parent
     for name in ("text_copy.py", "state.py", "schemas.py"):
         source = (root / name).read_text(encoding="utf-8").lower().replace("neutral", "")
-        for needle in ("#0a3d62", "#8e44ad", "#f1c40f", "d:\\", "segment 1", '"s0"'):
+        for needle in ("#123456", "#6c3a9c", "#e5b80b", "d:\\", "segment 1", '"s0"'):
             assert needle not in source, (name, needle)
 
 

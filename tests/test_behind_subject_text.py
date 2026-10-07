@@ -449,7 +449,7 @@ GENERIC = [
     "motion/remotion/template/src/components/BehindText.tsx",
 ]
 FORBIDDEN = [
-    r"#0a3d62", r"#8e44ad", r"#f1c40f", "حقيقية", r"\b58\.1", r"\b63\.36\b", r"\b64\.16\b",
+    r"#123456", r"#6c3a9c", r"#e5b80b", "صحيحة", r"\b58\.1", r"\b63\.36\b", r"\b64\.16\b",
     r"video-ad-editor", ]
 
 

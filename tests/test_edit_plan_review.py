@@ -24,7 +24,7 @@ from video_edit_agent.transcription.router import save_transcript
 
 LINES = [
     ("أهلا بيكم في الفيديو", 0.0, 6.0),
-    ("الـvalues دي لازم تبقى حقيقية مش كلام", 6.0, 12.0),
+    ("الـitems دي لازم تبقى صحيحة مش كلام", 6.0, 12.0),
     ("بنرتب الأفكار في مجموعات واضحة", 12.0, 18.0),
     ("وبنشتغل مع الفريق كل يوم", 18.0, 24.0),
     ("ولازم الـdemand يبقى واضح قبل أي حاجة", 24.0, 30.0),
@@ -117,8 +117,8 @@ def test_grammar_options_and_text():
     assert cmd.parse("3 اختار الخيار B") == cmd.Command(cmd.KIND_CHOOSE_OPTION, numbers=(3,), option=1)
     assert cmd.parse("اختار الخيار B").option == 1
     assert cmd.parse("5 choose option C").option == 2
-    got = cmd.parse("5 النص: value حقيقية")
-    assert got.kind == cmd.KIND_SET_TEXT and got.numbers == (5,) and got.text == "value حقيقية"
+    got = cmd.parse("5 النص: item صحيحة")
+    assert got.kind == cmd.KIND_SET_TEXT and got.numbers == (5,) and got.text == "item صحيحة"
     assert cmd.parse('5 text "demand"').text == "demand"
 
 

@@ -42,7 +42,7 @@ def test_wugha_nazar_is_kept_together_at_a_budget_boundary():
 
 
 def test_wugha_nazar_stays_whole_for_every_budget():
-    tokens = ["كانت", "عبارة", "عن", "وجهة", "نظر", "من", "صاحب", "البراند", "نفسه", "وده", "مهم"]
+    tokens = ["كانت", "عبارة", "عن", "وجهة", "نظر", "من", "صاحب", "المحل", "نفسه", "وده", "مهم"]
     for budget in range(14, 40):
         chunks = chunk_words(_words(tokens), max_chars=budget)
         assert _never_splits(chunks, "وجهة", "نظر"), budget
@@ -112,7 +112,7 @@ def test_density_stays_reasonable_for_9x16():
 
 
 def test_ass_events_carry_the_same_phrase_units():
-    tokens = ["ما", "تكونش", "آراء", "شخصية", "أو", "وجهة", "نظر", "شخصية", "من", "صاحب", "البراند"]
+    tokens = ["ما", "تكونش", "آراء", "شخصية", "أو", "وجهة", "نظر", "شخصية", "من", "صاحب", "المحل"]
     words = _words(tokens)
     seg = Segment(id="s1", start=words[0].start, end=words[-1].end, text=" ".join(tokens), words=words)
     transcript = Transcript(language="ar", segments=[seg], provider="test")
@@ -192,7 +192,7 @@ def test_segment_16_ass_events_never_split_a_semantic_unit():
 
 
 def test_segment_16_ass_events_hold_for_any_budget_and_lead_in():
-    prefixes = [[], ["زي", "يمتتقل"], ["وحقيقية", "زي", "يمتتقل"], ["للدمان", "ده", "وفيه", "بالي", "هيبقى"]]
+    prefixes = [[], ["زي", "ينتقل"], ["وصحيحة", "زي", "ينتقل"], ["للمدير", "ده", "وفيه", "بالي", "هيبقى"]]
     for budget in range(18, 41):
         for prefix in prefixes:
             events = _ass_event_words(_seg16_words(prefix), max_chars=budget)
