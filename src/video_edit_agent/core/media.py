@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,24 @@ class MediaInfo:
     has_audio: bool
     video_codec: str
     audio_codec: str | None
+
+
+def _display_rotation(stream: dict) -> float:
+    """Display rotation in degrees (0 when untagged or unreadable), from the standard ffprobe locations: the legacy
+    `rotate` stream tag, else the `rotation` of the display-matrix side data. Direction is irrelevant: only whether the
+    rotation is a quarter turn matters for width/height. Inspection only; the source is never rotated or transcoded."""
+    candidates = [(stream.get("tags") or {}).get("rotate")]
+    candidates += [sd.get("rotation") for sd in stream.get("side_data_list") or [] if isinstance(sd, dict)]
+    for raw in candidates:
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            return value
+    return 0.0
 
 
 def probe(path: Path) -> MediaInfo:
@@ -60,11 +79,15 @@ def probe(path: Path) -> MediaInfo:
     except (ValueError, ZeroDivisionError):
         fps = 0.0
 
+    width, height = int(v.get("width", 0)), int(v.get("height", 0))
+    if round(abs(_display_rotation(v))) % 180 == 90:  # stored geometry is swapped for display geometry (e.g. a clip stored landscape but displayed portrait)
+        width, height = height, width
+
     return MediaInfo(
         path=path,
         duration=float(fmt.get("duration", v.get("duration", 0.0)) or 0.0),
-        width=int(v.get("width", 0)),
-        height=int(v.get("height", 0)),
+        width=width,
+        height=height,
         fps=fps,
         has_audio=a is not None,
         video_codec=v.get("codec_name", "unknown"),
