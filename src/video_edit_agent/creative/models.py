@@ -149,6 +149,7 @@ class CreativeSceneBrief(BaseModel):
     safe_zones: SafeZones = Field(default_factory=SafeZones)
     brand: dict[str, Any] = Field(default_factory=dict)
     style_references: list[str] = Field(default_factory=list)
+    style_dna: dict[str, Any] = Field(default_factory=dict)  # resolved StyleDNA of the project's references (empty = neutral)
     assets: list[AssetRef] = Field(default_factory=list)
     allowed_text: list[AllowedText] = Field(default_factory=list)
     forbidden_text: list[str] = Field(default_factory=list)

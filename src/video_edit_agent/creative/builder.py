@@ -64,6 +64,7 @@ def build_brief(
     nearby_scenes: Sequence[dict] = (),
     library: InspirationLibrary | None = None,
     revision_request: str = "",
+    style_dna: dict | None = None,
 ) -> CreativeSceneBrief:
     bad = [a.path for a in assets if not safe_relative(a.path)]
     if bad:
@@ -76,6 +77,7 @@ def build_brief(
         safe_zones=safe_zones or SafeZones(),
         brand=brand or {},
         style_references=list(style_references),
+        style_dna=dict(style_dna or {}),
         assets=list(assets),
         allowed_text=list(proposal.allowed_text),
         forbidden_text=list(proposal.forbidden_text) + list(proposal.uncertain_text),

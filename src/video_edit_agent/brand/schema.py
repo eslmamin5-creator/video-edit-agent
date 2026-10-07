@@ -137,6 +137,10 @@ class Brand(BaseModel):
     safe_zones: dict[str, float] = Field(default_factory=dict)
     preferred_aspect_ratio: str = "9:16"
     avoid: list[str] = Field(default_factory=list)
+    # Folder this profile was loaded from when it lives outside the built-in
+    # `brands/` tree (a private/project brand). Never serialised: it is a local
+    # path, not part of the profile, and must not leak into hashes or locks.
+    source_dir: str | None = Field(default=None, exclude=True)
 
     @property
     def arabic_font(self) -> str | None:

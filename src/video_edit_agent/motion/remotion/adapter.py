@@ -84,7 +84,7 @@ def _stage_brand_fonts(template_dest: Path, brand: Brand | None) -> list[dict]:
         return []
     from video_edit_agent.brand.loader import resolve_fonts_dir
 
-    fonts_dir = resolve_fonts_dir(brand.name)
+    fonts_dir = resolve_fonts_dir(brand)
     if fonts_dir is None:
         return []
     target = template_dest / "public" / "fonts"

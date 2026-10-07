@@ -101,7 +101,8 @@ def _plan_again(video: Path, edit_dir: Path) -> None:
     run_pipeline(
         video, brand_name=choices.brand, offline=choices.offline, preset_name=choices.preset,
         caption_style_name=choices.caption_style, enable_broll=False, enable_motion=False, review=True,
-        profile=choices.profile,
+        profile=choices.profile, project_root=choices.project_root, refs_path=choices.refs_path,
+        brand_path=choices.brand_path,
     )
 
 
@@ -118,6 +119,10 @@ def edit(
     yes: bool = typer.Option(False, "--yes", "--no-review", help="Skip the review step and render straight away."),
     logo_mode: str | None = typer.Option(None, "--logo-mode", hidden=True),
     no_creative: bool = typer.Option(False, "--no-creative", help="Skip the automatic Creative Director pass."),
+    brand_path: Path | None = typer.Option(None, "--brand-path", help="A brand folder (with brand.yaml) anywhere on this computer."),
+    refs: Path | None = typer.Option(None, "--refs", help="A reference folder or file (default: the project's references/ or refs/)."),
+    project: Path | None = typer.Option(None, "--project", help="The project folder holding brand/ and references/ (default: found next to the video)."),
+    draft: bool = typer.Option(False, "--draft", help="Render a REVIEW DRAFT that includes pending designed scenes. Not a final video; nothing is approved."),
 ):
     """Edit a video: analysis, a proposed edit, a short review, then the final MP4.
 
@@ -132,6 +137,9 @@ def edit(
         choices = setup_choices.resolve_choices(
             paths.edit_dir / "review", profile=profile, brand=brand, preset=preset, caption_style=caption_style,
             offline=True if offline else None,
+            brand_path=str(Path(brand_path).resolve()) if brand_path else None,
+            refs_path=str(Path(refs).resolve()) if refs else None,
+            project_root=str(Path(project).resolve()) if project else None,
         )
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -158,13 +166,25 @@ def edit(
         enable_broll=not no_broll,
         enable_motion=not no_motion,
         on_progress=on_progress,
-        review=False if yes else None,
+        review=False if (yes and not draft) else None,
         logo_mode=logo_mode,
         profile=choices.profile,
+        project_root=choices.project_root,
+        refs_path=choices.refs_path,
+        brand_path=choices.brand_path,
+        review_draft=draft,
     )
 
+    if draft:
+        if result.draft_output is None:
+            console.print(t("error_generic", lang, message="; ".join(result.warnings) or "the review draft could not be rendered"))
+            raise typer.Exit(code=1)
+        n = len(result.draft_manifest.get("pending_scenes", []))
+        console.print(f"[bold]Review draft[/bold] (not final; {n} pending scene(s), none approved): {result.draft_output}")
+        return
+
     if not no_creative and not result.ready_for_final_render and result.review_dir is not None:
-        creative_res = run_creative_for(video)
+        creative_res = run_creative_for(video, choices=choices)
         if creative_res is not None and not creative_res.stable_edit_only:
             console.print(_creative_note(creative_res.status, lang))
 
@@ -707,15 +727,33 @@ def _creative_note(status: str, lang: str) -> str:
     return t(f"creative_status_{status}", lang)
 
 
-def run_creative_for(video: Path, *, render_previews: bool = True):
-    """The automatic Creative Director pass. Never raises: the stable edit must not depend on it."""
+def run_creative_for(video: Path, *, render_previews: bool = True, choices=None):
+    """The automatic Creative Director pass. Never raises: the stable edit must not depend on it.
+
+    The Director receives the whole creative context: the clean timeline and transcript, the project's brand
+    (wherever it lives), the staged brand/reference assets, the reference list, StyleDNA and the visual history."""
+    from video_edit_agent.core.config import AppConfig
+    from video_edit_agent.core.project_context import resolve_project_context
     from video_edit_agent.creative import auto
+    from video_edit_agent.creative.context import build_creative_context
+    from video_edit_agent.review import setup_choices
 
     try:
         paths, review_dir, edl, transcript = _advanced_context_quiet(video)
         if edl is None:
             return None
-        return auto.run_creative_pass(review_dir, paths.edit_dir, edl, transcript, render_previews=render_previews)
+        choices = choices or setup_choices.load_choices(review_dir) or setup_choices.SetupChoices()
+        cfg = AppConfig.load(project_dir=Path(video).parent)
+        pctx = resolve_project_context(
+            video, project_root=choices.project_root, refs_path=choices.refs_path, brand_path=choices.brand_path,
+            brand_name=choices.brand or cfg.brand,
+        )
+        cctx = build_creative_context(pctx, paths.edit_dir, review_dir)
+        return auto.run_creative_pass(
+            review_dir, paths.edit_dir, edl, transcript, render_previews=render_previews, brand=cctx.brand,
+            assets=cctx.assets, style_references=cctx.style_references, style_dna=cctx.style_dna,
+            project_context=cctx.project_context,
+        )
     except Exception as exc:  # noqa: BLE001 - optional layer; report, never break the edit
         console.print(f"[yellow]Creative Director skipped: {exc}[/yellow]")
         return None

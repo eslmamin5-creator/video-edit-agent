@@ -127,7 +127,7 @@ def pil_probe(brand: Brand | None, canvas: tuple[int, int], *, rtl: bool | None 
     width, height = canvas
     font_path = None
     if brand is not None:
-        fonts_dir = resolve_fonts_dir(brand.name)
+        fonts_dir = resolve_fonts_dir(brand)
         if fonts_dir is not None:
             bold = sorted(p for p in fonts_dir.iterdir() if "bold" in p.name.lower() and "semi" not in p.name.lower())
             font_path = (bold or sorted(fonts_dir.iterdir()))[0]

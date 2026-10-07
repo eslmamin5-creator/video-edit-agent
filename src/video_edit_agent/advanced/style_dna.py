@@ -328,10 +328,10 @@ def load_style(review_dir: Path) -> StyleDNA | None:
     return StyleDNA.model_validate_json(p.read_text(encoding="utf-8"))
 
 
-def resolve_style(project_root: Path, review_dir: Path) -> StyleDNA:
+def resolve_style(project_root: Path, review_dir: Path, refs_path: Path | str | list | None = None) -> StyleDNA:
     """The project's StyleDNA: the saved (possibly approved/revised) one while the references are unchanged,
     else a fresh extraction. No `refs/` folder -> neutral."""
-    inv = discover_refs(project_root)
+    inv = discover_refs(project_root, refs_path)
     saved = load_style(review_dir)
     fresh_id = NEUTRAL_ID if inv.empty else f"refs-{inv.fingerprint()}"
     if saved is not None and saved.dna_id == fresh_id:

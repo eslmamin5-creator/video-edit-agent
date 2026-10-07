@@ -12,7 +12,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from video_edit_agent.brand.loader import load_brand, resolve_brand_logo, resolve_fonts_dir
+from video_edit_agent.brand.loader import resolve_brand_logo, resolve_fonts_dir
 from video_edit_agent.brand.logo_policy import LogoPlan, plan_logo
 from video_edit_agent.brand.schema import Brand, LogoMode
 from video_edit_agent.broll.overlay import broll_items_to_overlays
@@ -23,6 +23,7 @@ from video_edit_agent.captions.engine import build_ass, caption_chunks, write_ca
 from video_edit_agent.core.config import AppConfig
 from video_edit_agent.core.media import MediaError, content_hash, extract_audio, probe
 from video_edit_agent.core.project import ProjectMemory, ProjectPaths
+from video_edit_agent.core.project_context import resolve_project_context
 from video_edit_agent.core.schemas import (
     EDL,
     BrollPlanItem,
@@ -113,6 +114,46 @@ class PipelineResult:
     pending_changes: list[str] = field(default_factory=list)  # revised treatments waiting for the user's approval
     transcript_reused: bool = False  # the transcript came from the cache of an unchanged source
     fidelity: dict = field(default_factory=dict)  # approved preview vs final render, per locked treatment
+    draft_output: Path | None = None  # a review draft (pending scenes included); never a final render
+    draft_manifest: dict = field(default_factory=dict)
+
+
+def _render_review_draft(
+    *, plan, preset, review_dir: Path, render_locks, pending, lock_store, paths, memory, transcript, edl, broll_items,
+    motion_items, warnings, transcript_reused,
+) -> PipelineResult:
+    """The review draft: stable edit + approved locks + PENDING dynamic scenes, as a review artifact only.
+    No approval, lock, camera-look or review-state mutation; no QA; the manifest records exactly what was drawn."""
+    import json
+
+    draft_dir = review_dir / "draft"
+    draft_dir.mkdir(parents=True, exist_ok=True)
+    out = draft_dir / "draft.mp4"
+    render_ffmpeg(plan, out, preset)
+
+    def entry(lk: locks.LockedTreatment) -> dict:
+        scene = lk.dynamic
+        return {
+            "treatment_id": lk.treatment_id, "treatment_type": lk.treatment_type, "status": lk.approval_status,
+            "revision": lk.revision, "window": [lk.start, lk.end],
+            "recipe_hash": scene.recipe_hash if scene is not None else None,
+        }
+
+    manifest = {
+        "kind": "review_draft", "final": False, "output": out.name,
+        "note": "review artifact only: pending scenes are NOT approved and NOT locked",
+        "approved": [entry(lk) for lk in render_locks],
+        "pending_scenes": [entry(lk) for lk in pending],
+    }
+    (draft_dir / "draft_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    memory.render_history.append(f"Rendered REVIEW DRAFT {out} ({len(pending)} pending scene(s)); not a final render")
+    memory.save()
+    return PipelineResult(
+        project_dir=paths.edit_dir, final_output=None, transcript=transcript, edl=edl, broll_plan=broll_items,
+        motion_plan=motion_items, warnings=warnings, ready_for_final_render=False, review_dir=review_dir,
+        pending_changes=[lk.treatment_id for lk in lock_store.locks if lk.approval_status == locks.PENDING],
+        transcript_reused=transcript_reused, draft_output=out, draft_manifest=manifest,
+    )
 
 
 def _refresh_treatment_previews(
@@ -327,6 +368,11 @@ def run_pipeline(
     transcript_override: Transcript | None = None,
     logo_mode: str | None = None,
     profile: str | None = None,
+    project_root: Path | str | None = None,
+    refs_path: Path | str | None = None,
+    brand_path: Path | str | None = None,
+    review_draft: bool = False,
+    scene_renderer=None,
 ) -> PipelineResult:
     """Runs the editing pipeline for a single source video and writes all
     intermediate + final artifacts under `<source_video parent>/edit/`.
@@ -340,6 +386,10 @@ def run_pipeline(
     `review=True` always plans only. `review=False` is the explicit,
     recorded bypass (`--yes` / `--no-review`).
 
+    `review_draft=True` renders a REVIEW ARTIFACT (`edit/review/draft/draft.mp4`) containing the stable edit, the
+    approved locks and the PENDING dynamic scenes. It never approves, locks or bypasses anything, never writes
+    `final.mp4` and never changes any approval state; `--yes` has no effect on pending scenes.
+
     User transcript corrections saved under `edit/review/` are applied on
     every run, so re-running regenerates only cheap review artifacts.
     """
@@ -350,7 +400,11 @@ def run_pipeline(
 
     cfg = config or AppConfig.load(project_dir=source_video.parent)
     offline = offline or cfg.offline
-    brand: Brand = load_brand(brand_name or cfg.brand)
+    project_ctx = resolve_project_context(
+        source_video, project_root=project_root, refs_path=refs_path, brand_path=brand_path,
+        brand_name=brand_name or cfg.brand,
+    )
+    brand: Brand = project_ctx.brand
 
     paths = ProjectPaths.for_source(source_video)
     paths.ensure()
@@ -360,7 +414,7 @@ def run_pipeline(
     warnings: list[str] = []
 
     review_dir = paths.edit_dir / "review"
-    if review is False and not review_state.is_ready_for_final_render(review_dir):
+    if review is False and not review_draft and not review_state.is_ready_for_final_render(review_dir):
         review_state.bypass(review_dir, "review bypassed explicitly (--yes / --no-review)")
     approval = review_state.load_review_state(review_dir)
     look = camera_look.load_look(review_dir)
@@ -371,6 +425,8 @@ def run_pipeline(
     # A revised treatment waits for the user's approval: nothing is rendered until every revision is approved
     # (or removed). An explicit `review=False` bypass renders without the pending revisions.
     plan_only = review is True or not approval.ready_for_final_render or (bool(pending_changes) and review is not False)
+    if review_draft:
+        plan_only = False  # a draft is rendered for review: it never reads as, or becomes, a final render
 
     # 1. Media inventory
     progress("probe")
@@ -486,7 +542,7 @@ def run_pipeline(
     }
     edl_pre_rhythm = edl.model_copy(deep=True) if plan_only else None  # what a revised preview is planned from
     camera_problems = camera_look.validate_for_render(look)
-    if camera_problems and not plan_only:
+    if camera_problems and not plan_only and not review_draft:
         raise locks.LockedTreatmentFidelityError(camera_look.TREATMENT_ID, camera_problems)
     rhythm_result = plan_and_apply_visual_rhythm(
         transcript, edl, locked_headline=locked_headline, zoom_scale=look.render_scale(), **rhythm_kwargs,
@@ -554,7 +610,21 @@ def run_pipeline(
         # v0.2.4 Phase C: an approved generated scene is replayed from its persisted source; nothing is regenerated.
         from video_edit_agent.creative import replay as dyn_replay
 
-        overlays.extend(dyn_replay.dynamic_scene_overlays(locked_dynamic, edl, review_dir, paths.cache_dir / "dynamic"))
+        overlays.extend(dyn_replay.dynamic_scene_overlays(
+            locked_dynamic, edl, review_dir, paths.cache_dir / "dynamic", renderer=scene_renderer,
+        ))
+    pending_dynamic: list[locks.LockedTreatment] = []
+    if review_draft:
+        # Review draft: the pending scenes are shown in context so they can be judged; they stay PENDING.
+        from video_edit_agent.creative import replay as dyn_replay
+
+        pending_dynamic = [
+            lk for lk in lock_store.locks
+            if lk.treatment_type == locks.TREATMENT_DYNAMIC and lk.dynamic is not None and lk.approval_status == locks.PENDING
+        ]
+        overlays.extend(dyn_replay.dynamic_scene_overlays(
+            pending_dynamic, edl, review_dir, paths.cache_dir / "dynamic_draft", renderer=scene_renderer,
+        ))
     if enable_motion:
         progress("motion")
         try:
@@ -622,7 +692,7 @@ def run_pipeline(
 
         import json
 
-        if not plan_only:
+        if not plan_only and not review_draft:
             paths.motion_plan.write_text(
                 json.dumps([item.model_dump(mode="json") for item in motion_items], ensure_ascii=False, indent=2),
                 encoding="utf-8",
@@ -643,7 +713,7 @@ def run_pipeline(
     else:
         memory.log_decision(f"Logo mode '{logo_plan.mode.value}': no persistent logo bug")
 
-    fonts_dir = resolve_fonts_dir(brand.name)
+    fonts_dir = resolve_fonts_dir(brand)
     plan = RenderPlan(
         edl=edl,
         overlays=overlays,
@@ -660,7 +730,7 @@ def run_pipeline(
         try:
             _refresh_treatment_previews(
                 review_dir=review_dir, transcript=transcript, edl=edl, edl_pre=edl_pre_rhythm, rhythm_kwargs=rhythm_kwargs,
-                caption_style=caption_style, fonts_dir=resolve_fonts_dir(brand.name), look=look, lock_store=lock_store,
+                caption_style=caption_style, fonts_dir=resolve_fonts_dir(brand), look=look, lock_store=lock_store,
                 locked_headline=locked_headline,
             )
         except Exception as exc:  # noqa: BLE001 - a preview that cannot render is reported, never silently approved
@@ -764,6 +834,12 @@ def run_pipeline(
     # 8. Render (spec sections 12, 14, 47 — argument-array ffmpeg only)
     progress("render")
     preset = resolve_preset(preset_name)
+    if review_draft:
+        return _render_review_draft(
+            plan=plan, preset=preset, review_dir=review_dir, render_locks=render_locks, pending=pending_dynamic,
+            lock_store=lock_store, paths=paths, memory=memory, transcript=transcript, edl=edl, broll_items=broll_items,
+            motion_items=motion_items, warnings=warnings, transcript_reused=transcript_reused,
+        )
     cards = logo_plan.cards
     content_output = render_ffmpeg(plan, paths.cache_dir / "main_content.mp4" if cards else paths.final_mp4, preset)
     final_output = content_output

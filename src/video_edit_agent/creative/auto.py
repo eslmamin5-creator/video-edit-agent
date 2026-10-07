@@ -58,7 +58,8 @@ def _digest(transcript: Transcript, edl: EDL, review_dir: Path) -> dict:
             for i, w in enumerate(transcript.words)
         ],
         "clips": [
-            {"timeline_in": c.timeline_in, "timeline_out": c.timeline_out, "source_in": c.source_in, "source_out": c.source_out}
+            {"timeline_in": c.timeline_in, "timeline_out": c.timeline_out, "source_in": c.source_in, "source_out": c.source_out,
+             **({"pause_after_s": c.pause_after_s, "pause_kind": c.pause_kind} if c.pause_kind else {})}
             for c in edl.clips
         ],
         "locked_windows": [list(w) for w in locks.load_locks(review_dir).owned_windows()],
@@ -91,6 +92,8 @@ def run_creative_pass(
     stable_load: Callable[[float, float], float] | None = None,
     renderer: DynamicSceneRenderer | None = None,
     render_previews: bool = True,
+    style_dna: dict | None = None,
+    project_context: dict | None = None,
 ) -> CreativePassResult:
     review_dir, project_dir = Path(review_dir), Path(project_dir)
     gen = generator or resolve_generator(review_dir)
@@ -100,6 +103,8 @@ def run_creative_pass(
     lib = library or load_library()
     ctx = _digest(transcript, edl, review_dir)
     ctx["history"] = [d.model_dump(mode="json") for d in history.visual_history(review_dir)]
+    if project_context:
+        ctx["project_context"] = {**project_context, "brand": brand or {}, "style_dna": style_dna or {}}
     rid = _id_for("propose", ctx)
     sub = gen.collect(rid)
     if sub is None:
@@ -135,7 +140,7 @@ def run_creative_pass(
     for p in decision.accepted:
         brief = builder.build_brief(
             p, canvas=ctx["canvas"], safe_zones=SafeZones(), brand=brand, style_references=style_references,
-            assets=assets, library=lib,
+            assets=assets, library=lib, style_dna=style_dna,
             nearby_scenes=[{"start": q.start, "end": q.end} for q in history.placed_scenes(review_dir)],
         )
         bid = _id_for(f"build_{p.proposal_id}", brief.model_dump(mode="json"))

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REFS_DIRNAME = "refs"
+REFS_DIRNAMES = ("references", "refs")  # both project-local spellings are honoured
 BRAND_DIRNAME = "brand"
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
@@ -23,6 +24,7 @@ DOC_EXTS = (".pdf",)
 @dataclass
 class RefsInventory:
     folder: Path
+    folders: list[Path] = field(default_factory=list)  # every folder the references were read from
     images: list[Path] = field(default_factory=list)
     videos: list[Path] = field(default_factory=list)
     gifs: list[Path] = field(default_factory=list)
@@ -52,23 +54,57 @@ class RefsInventory:
         return h.hexdigest()[:16]
 
 
-def discover_refs(project_root: Path | str) -> RefsInventory:
-    folder = Path(project_root) / REFS_DIRNAME
-    inv = RefsInventory(folder=folder)
-    if not folder.is_dir():
-        return inv
-    for p in sorted(folder.iterdir(), key=lambda q: q.name.lower()):
+def _sort_into(inv: RefsInventory, p: Path) -> None:
+    ext = p.suffix.lower()
+    if ext in IMAGE_EXTS:
+        inv.images.append(p)
+    elif ext in VIDEO_EXTS:
+        inv.videos.append(p)
+    elif ext in GIF_EXTS:
+        inv.gifs.append(p)
+    else:
+        inv.ignored.append(p)
+
+
+def discover_refs(project_root: Path | str, explicit: Path | str | list | tuple | None = None) -> RefsInventory:
+    """Reference inventory for a project.
+
+    Sources, merged in this order: an explicitly supplied path (a folder or a
+    single file; may be a list), then `<project_root>/references/`, then
+    `<project_root>/refs/`. Missing folders are an empty inventory, never an
+    error. The same file is never counted twice."""
+    root = Path(project_root)
+    explicit_items = [] if explicit is None else (list(explicit) if isinstance(explicit, (list, tuple)) else [explicit])
+    folders: list[Path] = []
+    files: list[Path] = []
+    for item in explicit_items:
+        p = Path(item)
+        if p.is_dir():
+            folders.append(p)
+        elif p.is_file():
+            files.append(p)
+    for name in REFS_DIRNAMES:
+        d = root / name
+        if d.is_dir():
+            folders.append(d)
+
+    inv = RefsInventory(folder=folders[0] if folders else root / REFS_DIRNAME, folders=folders)
+    seen: set[Path] = set()
+
+    def add(p: Path) -> None:
         if not p.is_file() or p.name.startswith("."):
-            continue
-        ext = p.suffix.lower()
-        if ext in IMAGE_EXTS:
-            inv.images.append(p)
-        elif ext in VIDEO_EXTS:
-            inv.videos.append(p)
-        elif ext in GIF_EXTS:
-            inv.gifs.append(p)
-        else:
-            inv.ignored.append(p)
+            return
+        key = p.resolve()
+        if key in seen:
+            return
+        seen.add(key)
+        _sort_into(inv, p)
+
+    for f in files:
+        add(f)
+    for d in folders:
+        for p in sorted(d.iterdir(), key=lambda q: q.name.lower()):
+            add(p)
     return inv
 
 
