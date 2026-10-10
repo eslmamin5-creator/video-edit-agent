@@ -88,7 +88,7 @@ request and pick the scope; do not widen it.
 | Request | Command | Runs |
 |---|---|---|
 | `قص السكتات بس` / "cut only the silences" | `videoedit edit <v> --do cut-pauses` | local speech timing, pause cut, export |
-| `نضف الفيديو` / "clean it" (no extras named) | `videoedit edit <v>` (surgical) | pauses + retakes |
+| `نظف الفيديو الخام وشيل السكتات والتكرار والمحاولات الفاشلة` | `videoedit edit <v> --do cut-pauses,retakes` | pauses + semantic retake removal |
 | `اقطع أول 5 ثواني` / "cut the first 5 seconds" | `videoedit edit <v> --cut-first 5` | trim + export, **no ASR** |
 | `قص السكتات وحط كابشن` | `videoedit edit <v> --do cut-pauses,captions` | surgical + captions only |
 | designed scenes / B-roll / motion / "make it dynamic" | `videoedit edit <v> --scope creative` | full pipeline + Creative Director |
@@ -100,7 +100,7 @@ Gemini visual QA or brand treatments, and never replay approved creative
 locks. They use local ASR first (a cloud key alone does not select a cloud
 provider), write a NEW file under `edit/surgical/` (the original is never
 touched) with an EDL and a summary of what was removed, and `videoedit undo`
-steps back. `videoedit runtime` (and the one-line header of every scoped run)
+steps back. "بس" means silences only: pass `--do cut-pauses`, which never removes a spoken phrase. Retake removal is a separate, explicit operation: similarity alone never removes speech, deliberate rhetorical repetition is kept, uncertain repeats are kept, and the summary (`semantic_cleanup`) lists every removed retake (range, text, retained alternative, reason) and every repetition preserved on purpose. `videoedit runtime` (and the one-line header of every scoped run)
 shows the loaded package path, build, ASR and FFmpeg, and warns when the
 current directory belongs to a different checkout than the imported code.
 

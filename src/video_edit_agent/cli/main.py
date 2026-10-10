@@ -188,6 +188,12 @@ def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, bra
         console.print(f"  - {c['source_start']}s to {c['source_end']}s ({c['seconds']}s)")
     if len(s["cuts"]) > 10:
         console.print(f"  ... and {len(s['cuts']) - 10} more (see {s['edl']})")
+    sc = s.get("semantic_cleanup", {})
+    if sc.get("performed"):
+        console.print(
+            f"Retakes removed: {len(sc['removed_retakes'])}; repetitions kept on purpose: "
+            f"{len(sc['preserved_repetitions'])} (details in {result.final_output.with_suffix('.summary.json')})"
+        )
     console.print(f"EDL: {s['edl']}")
     console.print(f"Undo: [bold]videoedit undo {video}[/bold]")
     for w in result.warnings:

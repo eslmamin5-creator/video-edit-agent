@@ -127,13 +127,15 @@ def _is_deliberate_repetition(a: Segment, b: Segment, ta: list[str], tb: list[st
     return prefix >= 1 and len(ta) > prefix and len(tb) > prefix and ta[prefix:] != tb[prefix:] and sim < 0.9
 
 
-def _pair_finding(a: Segment, b: Segment) -> RetakeFinding | None:
+def inspect_pair(a: Segment, b: Segment) -> tuple[RetakeFinding | None, str | None]:
+    """(finding, preserve_reason). `preserve_reason` is set only for a pair that LOOKS like a repetition but was
+    deliberately left alone, and says why, so a report can show what was kept and for what reason."""
     ta, tb = _tokens(a), _tokens(b)
     if len(ta) < 2 or len(tb) < 2:
-        return None
+        return None, None
     gap = b.start - a.end
     if gap > _MAX_GAP_S or gap < -0.1:
-        return None
+        return None, None
 
     seq = difflib.SequenceMatcher(None, ta, tb).ratio()
     prefix = _common_prefix(ta, tb)
@@ -141,10 +143,13 @@ def _pair_finding(a: Segment, b: Segment) -> RetakeFinding | None:
     contain = len(set(ta) & set(tb)) / len(set(ta))
     sim = max(seq, prefix_ratio if prefix >= 2 else 0.0)
     if sim < 0.5 and contain < 0.8:
-        return None
+        return None, None
 
     if _is_deliberate_repetition(a, b, ta, tb, sim):
-        return None
+        return None, (
+            "deliberate repetition: both lines are finished and delivered cleanly "
+            "(emphasis, contrast or rhetorical parallel)"
+        )
 
     incomplete, tail_filler = _a_incomplete(a, ta, tb)
     prox = _proximity(gap)
@@ -169,7 +174,7 @@ def _pair_finding(a: Segment, b: Segment) -> RetakeFinding | None:
     }
 
     if score < _MIN_SCORE or not b_better:
-        return None
+        return None, "similar wording, but no sign the earlier line was abandoned or corrected"
 
     # The earlier take is only dropped when it is either clearly abandoned or a
     # near-complete restatement; two finished, similar-but-different sentences
@@ -181,10 +186,24 @@ def _pair_finding(a: Segment, b: Segment) -> RetakeFinding | None:
     elif starts_with_marker and sim >= 0.6:
         kind = KIND_CORRECTED
     elif seq >= 0.75 and prox >= 0.7:
+        # Two finished deliveries of the same line are only a retake when the later one is clearly the stronger
+        # (the earlier one hesitant/less confident, or the later one fuller). Equal strength may be emphasis: keep.
+        stronger = (
+            incomplete >= 0.2 or filler > 0
+            or _mean_conf(b) - _mean_conf(a) >= 0.08 or len(tb) >= 1.2 * len(ta)
+        )
+        if not stronger:
+            return None, "two equally strong finished deliveries of the same line; kept in case it is emphasis"
         kind = KIND_RETAKE
     else:
-        return None
-    return RetakeFinding(segment_id=a.id, superseded_by=b.id, kind=kind, score=round(score, 3), signals=signals)
+        return None, "similar but different finished lines; kept"
+    return RetakeFinding(
+        segment_id=a.id, superseded_by=b.id, kind=kind, score=round(score, 3), signals=signals,
+    ), None
+
+
+def _pair_finding(a: Segment, b: Segment) -> RetakeFinding | None:
+    return inspect_pair(a, b)[0]
 
 
 def find_retakes(segments: list[Segment]) -> list[RetakeFinding]:

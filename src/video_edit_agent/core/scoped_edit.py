@@ -199,6 +199,7 @@ def run_scoped_edit(
     except MediaError as exc:
         return fail(f"Could not probe source media: {exc}")
 
+    cleanup: dict = {"performed": False}  # semantic retake removal only runs when it was asked for
     # 1. Speech timing, only when pause/retake decisions or captions need it. Local-first and private.
     transcript: Transcript | None = None
     asr: dict = {"used": False}
@@ -259,11 +260,15 @@ def run_scoped_edit(
         from video_edit_agent.editorial.planner import build_edl
 
         assert transcript is not None
-        edl, _verdicts = build_edl(
+        edl, verdicts = build_edl(
             transcript, source_video, crossfade_ms=cfg.editorial.crossfade_ms, width=width, height=height, fps=fps,
             audio_path=audio_path, remove_retakes=scope.remove_retakes,
         )
         edl = edl.model_copy(update={"clips": [c.model_copy(update={"has_real_audio": info.has_audio}) for c in edl.clips]})
+        if scope.remove_retakes:
+            from video_edit_agent.editorial.cleanup_report import build_report
+
+            cleanup = build_report(transcript, verdicts)
     else:
         edl = identity_edl(source_video, info.duration, width=width, height=height, fps=fps, has_audio=info.has_audio)
     if scope.trims:
@@ -363,6 +368,7 @@ def run_scoped_edit(
         "cuts": cuts,
         "clips": len(edl.clips),
         "asr": asr,
+        "semantic_cleanup": cleanup,
         "low_confidence_words": _low_confidence_words(transcript) if (transcript and scope.captions) else 0,
         "qa_issues": qa_issues,
         "original_untouched": _stat_sig(source_video) == original_sig,

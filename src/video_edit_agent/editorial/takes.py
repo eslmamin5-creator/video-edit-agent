@@ -5,15 +5,18 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass, field
 
-from video_edit_agent.core.schemas import Transcript
+from video_edit_agent.core.schemas import Segment, Transcript
 from video_edit_agent.editorial.false_starts import FalseStart, analyze_segment
 from video_edit_agent.editorial.repetition import find_repetition_groups, pick_best_take
 from video_edit_agent.editorial.retakes import (
+    KIND_PARTIAL,
+    _is_complete,
     _is_deliberate_repetition,
     _tokens,
     find_retakes,
     find_stutters,
 )
+from video_edit_agent.editorial.retakes import _pair_finding as _find_pair
 
 
 @dataclass
@@ -25,6 +28,21 @@ class TakeVerdict:
     # Source-time spans to cut out of a KEPT segment (repeated-clause restarts).
     cut_spans: list[tuple[float, float]] = field(default_factory=list)
     signals: dict[str, float] = field(default_factory=dict)
+    superseded_by: str | None = None  # the retained alternative, for a removed take
+    kind: str | None = None
+
+
+def _drop_is_supported(drop: Segment, keep: Segment) -> tuple[bool, str]:
+    """Similar wording alone never removes speech. The dropped line must show abandonment, correction, hesitation
+    or be clearly weaker than the line that is kept."""
+    if drop.start < keep.start:
+        f = _find_pair(drop, keep)
+        return (True, f.kind) if f is not None else (False, "")
+    # the earlier line is the keeper: the later one goes only when it is a fragment of it
+    ta, tk = _tokens(drop), _tokens(keep)
+    if not _is_complete(drop) or len(ta) < 0.75 * len(tk):
+        return True, KIND_PARTIAL
+    return False, ""
 
 
 def analyze_takes(transcript: Transcript) -> list[TakeVerdict]:
@@ -38,14 +56,21 @@ def analyze_takes(transcript: Transcript) -> list[TakeVerdict]:
             continue
         best_id = pick_best_take(group, segments_by_id)
         for sid in group.segment_ids:
-            if sid != best_id:
-                verdicts[sid] = TakeVerdict(segment_id=sid, keep=False, reason=f"repetition: superseded by {best_id}")
+            if sid == best_id:
+                continue
+            ok, kind = _drop_is_supported(segments_by_id[sid], segments_by_id[best_id])
+            if ok:
+                verdicts[sid] = TakeVerdict(
+                    segment_id=sid, keep=False, reason=f"repetition: superseded by {best_id}",
+                    superseded_by=best_id, kind=kind,
+                )
 
     for f in find_retakes(transcript.segments):
         if verdicts[f.segment_id].keep and verdicts.get(f.superseded_by, verdicts[f.segment_id]).keep:
             verdicts[f.segment_id] = TakeVerdict(
                 segment_id=f.segment_id, keep=False,
                 reason=f"{f.kind}: superseded by {f.superseded_by}", signals={"score": f.score, **f.signals},
+                superseded_by=f.superseded_by, kind=f.kind,
             )
 
     for seg in transcript.segments:
