@@ -80,6 +80,30 @@ clarifying question rather than guessing. Don't expose internal CLI syntax
 in the answer unless it's actually useful to the user (e.g. they asked a
 technical question, or you're reporting the exact command you ran).
 
+### Scope the edit to what was asked
+
+`videoedit edit` runs only the capabilities the request names. Read the
+request and pick the scope; do not widen it.
+
+| Request | Command | Runs |
+|---|---|---|
+| `قص السكتات بس` / "cut only the silences" | `videoedit edit <v> --do cut-pauses` | local speech timing, pause cut, export |
+| `نضف الفيديو` / "clean it" (no extras named) | `videoedit edit <v>` (surgical) | pauses + retakes |
+| `اقطع أول 5 ثواني` / "cut the first 5 seconds" | `videoedit edit <v> --cut-first 5` | trim + export, **no ASR** |
+| `قص السكتات وحط كابشن` | `videoedit edit <v> --do cut-pauses,captions` | surgical + captions only |
+| designed scenes / B-roll / motion / "make it dynamic" | `videoedit edit <v> --scope creative` | full pipeline + Creative Director |
+| previous end-to-end behaviour | `videoedit edit <v> --scope legacy` | unchanged legacy flow |
+
+Surgical/content runs never start B-roll, motion graphics, the semantic
+headline, the Creative Director, reference analysis, Remotion/HyperFrames,
+Gemini visual QA or brand treatments, and never replay approved creative
+locks. They use local ASR first (a cloud key alone does not select a cloud
+provider), write a NEW file under `edit/surgical/` (the original is never
+touched) with an EDL and a summary of what was removed, and `videoedit undo`
+steps back. `videoedit runtime` (and the one-line header of every scoped run)
+shows the loaded package path, build, ASR and FFmpeg, and warns when the
+current directory belongs to a different checkout than the imported code.
+
 ## Transcript review is chat-first
 
 After transcription the user reviews the transcript **in the conversation**,

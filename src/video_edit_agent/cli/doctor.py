@@ -33,6 +33,13 @@ def print_doctor_report(console: Console) -> None:
 
     console.print(table)
 
+    from video_edit_agent.core.runtime_identity import collect_identity
+
+    ident = collect_identity(Path.cwd())
+    console.print(f"[dim]{ident.header()}[/dim]")
+    if ident.mismatch:
+        console.print(f"[bold red]WARNING: {ident.mismatch}[/bold red]")
+
     if not matrix["ffmpeg"].available or not matrix["ffprobe"].available:
         console.print("[red]ffmpeg/ffprobe are required for any rendering. Install ffmpeg and re-run.[/red]")
 

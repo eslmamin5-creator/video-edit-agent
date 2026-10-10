@@ -37,9 +37,15 @@ def build_providers(cfg: TranscriptionConfig, gemini_model: str) -> dict[str, Tr
 
 
 class TranscriptionRouter:
-    def __init__(self, cfg: TranscriptionConfig, *, offline: bool, gemini_model: str = "gemini-3.5-flash"):
+    def __init__(
+        self, cfg: TranscriptionConfig, *, offline: bool, gemini_model: str = "gemini-3.5-flash",
+        prefer_local: bool = False,
+    ):
         self.cfg = cfg
         self.offline = offline
+        # prefer_local: private, minimum-capability runs (surgical edits) try the on-device providers first and only
+        # reach a cloud provider when no local one can run. A key being present never promotes a cloud provider.
+        self.prefer_local = prefer_local
         self.providers = build_providers(cfg, gemini_model)
 
     def _candidate_order(self) -> list[str]:
@@ -48,6 +54,10 @@ class TranscriptionRouter:
         order = list(self.cfg.priority)
         if "faster-whisper" not in order:
             order.append("faster-whisper")
+        if self.prefer_local:
+            local = [n for n in order if n in OFFLINE_SAFE_PROVIDERS]
+            local += [n for n in sorted(OFFLINE_SAFE_PROVIDERS) if n not in local]
+            return local + [n for n in order if n not in OFFLINE_SAFE_PROVIDERS]
         return order
 
     def transcribe(self, audio_path: Path, *, on_attempt=None) -> Transcript:
@@ -89,9 +99,14 @@ class TranscriptionRouter:
                 return name, provider.resolved_model
         return None
 
-    def cache_is_valid(self, cached: Transcript) -> bool:
+    def cache_is_valid(self, cached: Transcript, *, accept_any: bool = False) -> bool:
         """A cached transcript is reusable only if it came from the provider AND model this run would use.
-        Legacy transcripts without model provenance are stale (refreshed once), not an error."""
+        Legacy transcripts without model provenance are stale (refreshed once), not an error.
+
+        `accept_any` is for private, minimum-capability runs: an existing transcript of the unchanged audio is
+        reused whatever produced it, so such a run never spends a (cloud) transcription just to re-validate."""
+        if accept_any:
+            return True
         expected = self.expected_identity()
         if expected is None:
             return True  # nothing could re-transcribe; resuming from the cache is the only option

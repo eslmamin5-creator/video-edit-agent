@@ -137,6 +137,76 @@ def _show_review(edit_dir: Path) -> None:
     _show_board(edit_dir)
 
 
+def _print_identity(ident, *, full: bool = False) -> None:
+    from video_edit_agent.core import runtime_identity
+
+    if full:
+        for line in runtime_identity.format_report(ident):
+            console.print(line)
+    else:
+        console.print(f"[dim]{ident.header()}[/dim]")
+    if ident.mismatch:
+        console.print(f"[bold red]WARNING: {ident.mismatch}[/bold red]")
+
+
+def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, brand_path, project) -> None:
+    """The surgical / content path: only the requested capabilities run (see core/scope.py)."""
+    from video_edit_agent.core import runtime_identity
+    from video_edit_agent.core.scoped_edit import run_scoped_edit
+
+    lang = _lang()
+    cfg = AppConfig.load(project_dir=Path(video).parent)
+    ident = runtime_identity.collect_identity(
+        Path.cwd(), config=cfg, offline=offline or cfg.offline, prefer_local=True,
+    )
+    _print_identity(ident)
+    console.print(f"Scope: {edit_scope.mode} - active: {', '.join(edit_scope.active())}.")
+    if not edit_scope.needs_asr:
+        console.print("No transcription needed for this edit.")
+
+    def on_progress(stage: str) -> None:
+        key = {"transcribe": "analyzing_video", "edl": "preparing_edl", "captions": "generating_captions"}.get(stage)
+        if key:
+            console.print(t(key, lang))
+
+    result = run_scoped_edit(
+        Path(video), edit_scope, config=cfg, offline=offline, preset_name=preset,
+        caption_style_name=caption_style or "word-highlight", brand_name=brand,
+        brand_path=brand_path, project_root=project, on_progress=on_progress,
+    )
+    if result.final_output is None:
+        console.print(t("error_generic", lang, message="; ".join(result.warnings) or "the edit did not complete"))
+        raise typer.Exit(code=1)
+    s = result.summary
+    console.print(t("render_success", lang))
+    console.print(f"Your video: {result.final_output}")
+    console.print(
+        f"Removed {s['removed_seconds']}s in {len(s['cuts'])} place(s); "
+        f"{s['source_duration_s']}s -> {s['output_duration_s']}s. Your original was not changed."
+    )
+    for c in s["cuts"][:10]:
+        console.print(f"  - {c['source_start']}s to {c['source_end']}s ({c['seconds']}s)")
+    if len(s["cuts"]) > 10:
+        console.print(f"  ... and {len(s['cuts']) - 10} more (see {s['edl']})")
+    console.print(f"EDL: {s['edl']}")
+    console.print(f"Undo: [bold]videoedit undo {video}[/bold]")
+    for w in result.warnings:
+        console.print(f"[yellow]{w}[/yellow]")
+    if s["qa_issues"]:
+        console.print(f"QA notes: {len(s['qa_issues'])}")
+
+
+@app.command()
+def runtime():
+    """Show which videoedit build is running: version, loaded code path, commit, runtime root, FFmpeg, Node, ASR."""
+    from video_edit_agent.core import runtime_identity
+
+    ident = runtime_identity.collect_identity(Path.cwd(), prefer_local=True)
+    _print_identity(ident, full=True)
+    if ident.mismatch:
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def edit(
     video: Path = typer.Argument(..., exists=True, help="Path to the video."),
@@ -154,15 +224,37 @@ def edit(
     refs: Path | None = typer.Option(None, "--refs", help="A reference folder or file (default: the project's references/ or refs/)."),
     project: Path | None = typer.Option(None, "--project", help="The project folder holding brand/ and references/ (default: found next to the video)."),
     draft: bool = typer.Option(False, "--draft", help="Render a REVIEW DRAFT that includes pending designed scenes. Not a final video; nothing is approved."),
+    scope: str = typer.Option(
+        "surgical", "--scope",
+        help="What to do: surgical (cut pauses/retakes, trim; default) | content (+ captions) | creative (full pipeline + Creative Director) | legacy (the previous end-to-end behaviour).",
+    ),
+    do: str | None = typer.Option(None, "--do", help="Narrow a surgical/content edit: comma list of cut-pauses, retakes, captions."),
+    cut_first: float = typer.Option(0.0, "--cut-first", help="Remove the first N seconds (no transcription needed)."),
+    cut_last: float = typer.Option(0.0, "--cut-last", help="Remove the last N seconds (no transcription needed)."),
 ):
-    """Edit a video: analysis, a proposed edit, a short review, then the final MP4.
+    """Edit a video. By default only what you asked for runs: `--scope surgical` cuts pauses/retakes (or trims) and
+    writes a NEW video next to your original, with a summary of what was removed and `videoedit undo`.
 
-    The first run analyses the video and shows you the main treatments with short previews (nothing is rendered
-    yet). Ask for changes with `videoedit revise`, approve with `videoedit approve`, then run this command again
-    to get the final MP4."""
+    Use `--scope content` to add captions, `--scope creative` for the full pipeline with the Creative Director
+    (analysis, a proposed edit, a short review, then the final MP4: `videoedit revise`, `videoedit approve`, run
+    this again), or `--scope legacy` for the previous end-to-end behaviour unchanged."""
+    from video_edit_agent.core import scope as scope_mod
     from video_edit_agent.review import setup_choices
 
     lang = _lang()
+    try:
+        edit_scope = scope_mod.EditScope.from_request(
+            scope, [o for o in (do or "").split(",") if o.strip()], cut_first=cut_first, cut_last=cut_last,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
+    if not edit_scope.runs_full_pipeline:
+        _run_scoped(
+            video, edit_scope, offline=offline, preset=preset, caption_style=caption_style, brand=brand,
+            brand_path=brand_path, project=project,
+        )
+        return
     paths = ProjectPaths.for_source(video)
     try:
         choices = setup_choices.resolve_choices(
@@ -312,10 +404,20 @@ def approve(video: Path = typer.Argument(..., exists=True, help="The video (or i
 @app.command()
 def undo(video: Path = typer.Argument(..., exists=True, help="The video (or its edit folder).")):
     """Go back to the version before your last change."""
+    from video_edit_agent.core import scoped_edit
     from video_edit_agent.review import treatment_board as board
 
+    edit_dir = _project_of(video)
+    if scoped_edit.has_history(edit_dir):
+        try:
+            prev = scoped_edit.undo_last(edit_dir)
+        except KeyError:
+            prev = None  # nothing earlier in the surgical history; fall back to the treatment board
+        if prev is not None:
+            console.print(f"Went back to the earlier version: {prev['output']}")
+            return
     try:
-        board.undo(_project_of(video))
+        board.undo(edit_dir)
     except KeyError as exc:
         console.print(f"[red]{exc.args[0]}[/red]")
         raise typer.Exit(code=1) from exc

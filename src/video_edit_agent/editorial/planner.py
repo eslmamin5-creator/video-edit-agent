@@ -48,8 +48,14 @@ def build_edl(
     fps: float = 30.0,
     audio_path: Path | None = None,
     pause_policy: PausePolicy = DEFAULT_POLICY,
+    remove_retakes: bool = True,
 ) -> tuple[EDL, list[TakeVerdict]]:
-    verdicts = analyze_takes(transcript)
+    # `remove_retakes=False` is a pause-only edit: every phrase is kept and no repeated clause is cut out.
+    verdicts = (
+        analyze_takes(transcript)
+        if remove_retakes
+        else [TakeVerdict(segment_id=s.id, keep=True, reason="kept") for s in transcript.segments]
+    )
     keep_ids = {v.segment_id for v in verdicts if v.keep}
 
     silences: list[SilenceSpan] = []

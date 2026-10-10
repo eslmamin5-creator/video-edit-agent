@@ -88,7 +88,7 @@ def test_normal_edit_runs_the_director_and_stops_at_the_unified_review(tmp_path,
 
     monkeypatch.setattr(cli, "run_pipeline", fake_pipeline)
     monkeypatch.setattr(cli, "run_creative_for", fake_creative)
-    out = runner.invoke(cli.app, ["edit", str(video)])
+    out = runner.invoke(cli.app, ["edit", str(video), "--scope", "legacy"])
     assert out.exit_code == 0, out.output
     assert seen == {"director": 1, "pipeline": 1}
     assert "Ready for your review" in out.output and "Nothing has been rendered yet" in out.output
@@ -254,7 +254,7 @@ def test_draft_before_creative_review_gives_a_clear_guard_message(tmp_path, monk
     video.write_bytes(b"v")
     called = []
     monkeypatch.setattr(cli, "run_pipeline", lambda *a, **k: called.append(1))
-    out = runner.invoke(cli.app, ["edit", str(video), "--draft"])
+    out = runner.invoke(cli.app, ["edit", str(video), "--draft", "--scope", "legacy"])
     assert out.exit_code == 1 and not called  # nothing rendered, no misleading stable-only draft
     assert "videoedit edit" in out.output and "not been prepared" in out.output
 
