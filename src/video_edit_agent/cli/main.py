@@ -25,6 +25,7 @@ from video_edit_agent.brand.loader import BrandNotFoundError, init_brand, load_b
 from video_edit_agent.brand.validator import validate_brand
 from video_edit_agent.cli import config as config_cli
 from video_edit_agent.cli import setup as setup_cli
+from video_edit_agent.cli import studio as studio_cli
 from video_edit_agent.cli.doctor import print_doctor_report
 from video_edit_agent.core.config import AppConfig
 from video_edit_agent.core.pipeline import run_pipeline
@@ -35,6 +36,7 @@ from video_edit_agent.review import state as review_state
 app = typer.Typer(help="videoedit — Arabic-first, model-agnostic AI video editing agent.")
 app.add_typer(config_cli.app, name="config")
 app.add_typer(setup_cli.app, name="setup")
+app.add_typer(studio_cli.app, name="studio")
 
 brand_app = typer.Typer(help="Manage Brand Profiles.")
 app.add_typer(brand_app, name="brand")
@@ -202,6 +204,23 @@ def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, bra
         console.print(f"QA notes: {len(s['qa_issues'])}")
 
 
+def _run_creative(video, *, offline, brand, brand_path, refs, project, request, do, cut_first, cut_last) -> None:
+    """The creative path: clean cut + direct-Remotion workspace. Never touches the legacy creative stack."""
+    from video_edit_agent.core import runtime_identity
+
+    cfg = AppConfig.load(project_dir=Path(video).parent)
+    ident = runtime_identity.collect_identity(
+        Path.cwd(), config=cfg, offline=offline or cfg.offline, prefer_local=True,
+    )
+    _print_identity(ident)
+    console.print("Scope: creative - clean cut + direct Remotion workspace (legacy creative stack not used).")
+    manifest = studio_cli.prepare_workspace(
+        Path(video), request=request, offline=offline, brand=brand, brand_path=brand_path, refs=refs,
+        project=project, do=do, cut_first=cut_first, cut_last=cut_last,
+    )
+    studio_cli.print_handoff(Path(video), manifest)
+
+
 @app.command()
 def runtime():
     """Show which videoedit build is running: version, loaded code path, commit, runtime root, FFmpeg, Node, ASR."""
@@ -232,18 +251,19 @@ def edit(
     draft: bool = typer.Option(False, "--draft", help="Render a REVIEW DRAFT that includes pending designed scenes. Not a final video; nothing is approved."),
     scope: str = typer.Option(
         "surgical", "--scope",
-        help="What to do: surgical (cut pauses/retakes, trim; default) | content (+ captions) | creative (full pipeline + Creative Director) | legacy (the previous end-to-end behaviour).",
+        help="What to do: surgical (cut pauses/retakes, trim; default) | content (+ captions) | creative (clean cut + a Remotion workspace to design in) | legacy (the previous end-to-end pipeline).",
     ),
     do: str | None = typer.Option(None, "--do", help="Narrow a surgical/content edit: comma list of cut-pauses, retakes, captions."),
     cut_first: float = typer.Option(0.0, "--cut-first", help="Remove the first N seconds (no transcription needed)."),
     cut_last: float = typer.Option(0.0, "--cut-last", help="Remove the last N seconds (no transcription needed)."),
+    request: str | None = typer.Option(None, "--request", help="Creative scope: what you want, kept verbatim for the designer."),
 ):
     """Edit a video. By default only what you asked for runs: `--scope surgical` cuts pauses/retakes (or trims) and
     writes a NEW video next to your original, with a summary of what was removed and `videoedit undo`.
 
-    Use `--scope content` to add captions, `--scope creative` for the full pipeline with the Creative Director
-    (analysis, a proposed edit, a short review, then the final MP4: `videoedit revise`, `videoedit approve`, run
-    this again), or `--scope legacy` for the previous end-to-end behaviour unchanged."""
+    Use `--scope content` to add captions, `--scope creative` for a clean cut plus a direct-Remotion workspace
+    (clean video, transcript, your references and brand, creative guidance) that the designer builds in, or
+    `--scope legacy` for the previous end-to-end pipeline (Creative Director, review, approve) unchanged."""
     from video_edit_agent.core import scope as scope_mod
     from video_edit_agent.review import setup_choices
 
@@ -255,6 +275,12 @@ def edit(
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=2) from exc
+    if edit_scope.is_creative:
+        _run_creative(
+            video, offline=offline, brand=brand, brand_path=brand_path, refs=refs, project=project,
+            request=request, do=do, cut_first=cut_first, cut_last=cut_last,
+        )
+        return
     if not edit_scope.runs_full_pipeline:
         _run_scoped(
             video, edit_scope, offline=offline, preset=preset, caption_style=caption_style, brand=brand,

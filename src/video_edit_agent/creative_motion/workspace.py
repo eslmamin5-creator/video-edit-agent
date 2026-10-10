@@ -1,0 +1,377 @@
+"""Builds (or refreshes) the direct-Remotion creative workspace under `<video dir>/edit/creative/`.
+
+    edit/creative/
+      brief.md               written by the model (never overwritten here)
+      moments.json           the model's thin registry (never overwritten here)
+      request.txt            the user's request, verbatim
+      manifest.json          what was staged and which creative-motion version wrote it (no absolute paths)
+      workspace/
+        INSTRUCTIONS.md      the handoff: inventory, user request, how to use the tools
+        guidance/*.md        product-owned creative guidance (copied from the package)
+        package.json, tsconfig.json, src/   a normal Remotion project; `src/` is the model's after first write
+        public/clean.mp4, meta.json, transcript.json, brand/, refs/   staged inputs (refreshed each init)
+        refs/                full reference videos (outside `public/` so they are not bundled into renders)
+
+The clean video is the timeline truth; the transcript is remapped onto it. Originals are never touched.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from video_edit_agent import creative_motion as cm
+from video_edit_agent.advanced.refs import (
+    FONT_EXTS,
+    IMAGE_EXTS,
+    LOGO_EXTS,
+    RefsInventory,
+)
+from video_edit_agent.core.media import probe
+from video_edit_agent.core.schemas import EDL, Transcript
+from video_edit_agent.creative_motion import frames as frames_mod
+
+CREATIVE_DIRNAME = "creative"
+_MAX_BRAND_FILE_BYTES = 50 * 1024 * 1024
+
+
+def creative_dir(edit_dir: Path) -> Path:
+    return Path(edit_dir) / CREATIVE_DIRNAME
+
+
+def workspace_dir(edit_dir: Path) -> Path:
+    return creative_dir(edit_dir) / "workspace"
+
+
+def manifest_path(edit_dir: Path) -> Path:
+    return creative_dir(edit_dir) / "manifest.json"
+
+
+def load_manifest(edit_dir: Path) -> dict | None:
+    p = manifest_path(edit_dir)
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def file_sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def _place(src: Path, dst: Path) -> None:
+    """Hard-link when possible (no duplicate disk use), otherwise copy. Skips an identical existing file."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        try:
+            if dst.stat().st_size == src.stat().st_size and file_sha(dst) == file_sha(src):
+                return
+        except OSError:
+            pass
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _safe_name(name: str) -> str:
+    stem = re.sub(r"[^\w\-. ]+", "_", name, flags=re.UNICODE).strip(" ._") or "file"
+    return stem[:60]
+
+
+# --- transcript on the clean timeline --------------------------------------------------------------------------
+
+
+def clean_timeline_transcript(transcript: Transcript, edl: EDL) -> dict:
+    """The words the speaker said, retimed onto the clean (cut) video. Wording is never changed: a word is
+    kept whole or dropped whole (by its midpoint), and its text is copied verbatim."""
+    segs_out: list[dict] = []
+    for clip in sorted(edl.clips, key=lambda c: c.timeline_in):
+        offset = clip.timeline_in - clip.source_in
+        for seg in transcript.segments:
+            if seg.end < clip.source_in or seg.start > clip.source_out:
+                continue
+            if seg.words:
+                kept = [w for w in seg.words if clip.source_in <= (w.start + w.end) / 2 <= clip.source_out]
+                if not kept:
+                    continue
+                words = [
+                    {
+                        "word": w.word,
+                        "start": round(max(clip.timeline_in, w.start + offset), 3),
+                        "end": round(min(clip.timeline_out, w.end + offset), 3),
+                        "confidence": w.confidence,
+                    }
+                    for w in kept
+                ]
+                text = seg.text if len(kept) == len(seg.words) else " ".join(w["word"] for w in words)
+                start, end = words[0]["start"], words[-1]["end"]
+            else:
+                start = round(max(clip.timeline_in, seg.start + offset), 3)
+                end = round(min(clip.timeline_out, seg.end + offset), 3)
+                if end <= start:
+                    continue
+                words, text = [], seg.text
+            segs_out.append({"id": seg.id, "start": start, "end": end, "text": text, "words": words})
+    segs_out.sort(key=lambda s: s["start"])
+    return {
+        "timeline": "clean",
+        "language": transcript.language,
+        "provider": transcript.provider,
+        "model": transcript.model,
+        "duration": round(edl.total_duration, 3),
+        "segments": segs_out,
+    }
+
+
+# --- staging -------------------------------------------------------------------------------------------------
+
+
+def _stage_references(refs: RefsInventory | None, ws: Path) -> list[dict]:
+    out: list[dict] = []
+    if refs is None or refs.empty:
+        return out
+    pub = ws / "public" / "refs"
+    for i, src in enumerate(refs.all_files, start=1):
+        ext = src.suffix.lower()
+        base = f"ref-{i:02d}-{_safe_name(src.stem)}"
+        entry: dict = {"id": f"ref-{i:02d}", "name": src.name, "sha": file_sha(src)}
+        if ext in IMAGE_EXTS or ext == ".gif":
+            entry["kind"] = "image" if ext in IMAGE_EXTS else "gif"
+            _place(src, pub / f"{base}{ext}")
+            entry["public"] = f"refs/{base}{ext}"
+        else:
+            entry["kind"] = "video"
+            _place(src, ws / "refs" / f"{base}{ext}")
+            entry["file"] = f"refs/{base}{ext}"
+            try:
+                got, sheet = frames_mod.frames_and_sheet(
+                    src, pub / "frames" / f"ref-{i:02d}", count=6, prefix="frame", sheet_name="sheet.jpg",
+                )
+                entry["frames"] = [f"refs/frames/ref-{i:02d}/{p.name}" for _, p in got]
+                entry["frame_times_s"] = [round(t, 2) for t, _ in got]
+                entry["contact_sheet"] = f"refs/frames/ref-{i:02d}/{sheet.name}"
+            except frames_mod.FrameExtractionError as exc:
+                entry["frames_error"] = str(exc)
+        out.append(entry)
+    return out
+
+
+def _stage_brand(brand_source, ws: Path) -> dict:
+    """Copies the brand's own files and writes the resolved profile. Returns a path-free summary."""
+    info: dict = {"present": False}
+    if brand_source is None:
+        return info
+    info.update(
+        {"present": brand_source.source != "default", "source": brand_source.source,
+         "status": brand_source.status, "name": brand_source.brand.name}
+    )
+    if brand_source.notes:
+        info["notes"] = list(brand_source.notes)
+    dest = ws / "public" / "brand"
+    if not info["present"] or brand_source.blocked:
+        return info
+    (dest).mkdir(parents=True, exist_ok=True)
+    (dest / "profile.json").write_text(
+        json.dumps(brand_source.brand.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+    staged: list[str] = []
+    sources: list[tuple[Path, str]] = []
+    folder = brand_source.folder
+    if folder is not None and Path(folder).is_dir():
+        for p in sorted(Path(folder).rglob("*")):
+            if not p.is_file() or p.name.startswith(".") or p.name.lower().endswith(".draft.yaml"):
+                continue
+            ext = p.suffix.lower()
+            if p.stat().st_size > _MAX_BRAND_FILE_BYTES:
+                continue
+            if ext in FONT_EXTS:
+                sources.append((p, "fonts"))
+            elif ext in LOGO_EXTS:
+                sources.append((p, "logos" if "logo" in p.name.lower() else "images"))
+            elif ext == ".pdf":
+                sources.append((p, "guides"))
+    fonts_dir = getattr(brand_source.brand, "fonts_dir", None)
+    if fonts_dir and Path(fonts_dir).is_dir():
+        sources += [(p, "fonts") for p in sorted(Path(fonts_dir).iterdir()) if p.suffix.lower() in FONT_EXTS]
+    seen: set[str] = set()
+    for p, kind in sources:
+        rel = f"{kind}/{_safe_name(p.stem)}{p.suffix.lower()}"
+        if rel in seen:
+            continue
+        seen.add(rel)
+        _place(p, dest / rel)
+        staged.append(f"brand/{rel}")
+    info["files"] = staged
+    return info
+
+
+def _public_relpath(path: Path, root: Path) -> str:
+    """A project-relative path when the file is inside the project, else just its name: never an absolute path."""
+    try:
+        return Path(os.path.relpath(path, root)).as_posix()
+    except ValueError:
+        return Path(path).name
+
+
+def _instructions(manifest: dict, request: str, ws: Path) -> str:
+    clean, refs, brand = manifest["clean"], manifest["references"], manifest["brand"]
+    lines = [
+        "# Creative workspace",
+        "",
+        (
+            f"Creative-motion guidance version {manifest['creative_motion']['creative_motion_version']}. "
+            "You are the designer of this video; read `guidance/` first, then the request below."
+        ),
+        "",
+        "## User request (verbatim)",
+        "",
+        request.strip() or "(no explicit request was given: use the content and the references)",
+        "",
+        "## What is here",
+        "",
+        (
+            f"- `public/clean.mp4`: the cleaned video, {clean['duration_s']}s, "
+            f"{clean['width']}x{clean['height']} at {clean['fps']} fps. THIS is the timeline. "
+            "Original footage is not in this workspace."
+        ),
+        (
+            "- `public/transcript.json`: what was said, with word timestamps on the clean timeline. "
+            "Never rewrite spoken Arabic; on-screen text is what was said or what the user supplied."
+        ),
+        "- `public/meta.json`: fps, size and duration for the composition.",
+    ]
+    if refs:
+        lines.append(f"- `public/refs/` and `refs/`: {len(refs)} real reference(s). Look at the frames/contact sheets:")
+        for r in refs:
+            where = r.get("contact_sheet") or r.get("public") or r.get("file")
+            lines.append(f"  - {r['id']} ({r['kind']}): `{where}`")
+    else:
+        lines.append("- No references were provided. Do not pretend there are any.")
+    if brand.get("present") and brand.get("status", "ready") == "ready":
+        lines.append(
+            f"- `public/brand/`: the resolved brand `{brand.get('name')}` (`profile.json`, fonts, logos)."
+        )
+    elif brand.get("present"):
+        lines.append(f"- Brand `{brand.get('name')}` was found but is not resolved ({brand.get('status')}). "
+                     "Do not invent an identity; tell the user.")
+    else:
+        lines.append("- No brand was provided: keep identity neutral and say so in the brief.")
+    lines += [
+        "",
+        "## Order of authority",
+        "",
+        (
+            "1. The user's direction. 2. What the content means. "
+            "3. The references' composition/motion grammar. 4. The brand's identity."
+        ),
+        "",
+        "## Steps",
+        "",
+        (
+            "1. Write `../brief.md` (free markdown) before substantial work; list the moments you will "
+            "design in `../moments.json` (id, start, end, concept, why)."
+        ),
+        "2. Write Remotion TSX in `src/`.",
+        "3. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
+        "4. Look at the frames, compare with the reference frames, revise the TSX, render again.",
+        "5. `videoedit studio lint <video>` for technical checks only.",
+        "",
+        "Tools: `videoedit studio status|install|render|frames|matte|lint|moments <video>`.",
+        "",
+        "## Runtime note",
+        "",
+        (
+            "Remotion needs Node, installed workspace dependencies and a local Chrome/Edge. Nothing is "
+            "downloaded unless the user runs `videoedit studio install --approve`. License: "
+            "https://www.remotion.dev/docs/license"
+        ),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_workspace(
+    *, edit_dir: Path, project_root: Path, clean_video: Path, edl: EDL, transcript: Transcript | None,
+    request: str, refs: RefsInventory | None = None, brand_source=None, scoped_version: int | None = None,
+) -> dict:
+    """Creates or refreshes the workspace and returns the manifest. Model-owned files (src/, brief.md,
+    moments.json) are created once and never overwritten."""
+    cdir, ws = creative_dir(edit_dir), workspace_dir(edit_dir)
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # starter project: copied only where missing, so the model's own edits survive a refresh
+    tpl = cm.template_dir()
+    for src in sorted(p for p in tpl.rglob("*") if p.is_file()):
+        dst = ws / src.relative_to(tpl)
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    # product-owned guidance is always refreshed to the shipped version
+    gdst = ws / "guidance"
+    gdst.mkdir(exist_ok=True)
+    for old in gdst.glob("*.md"):
+        old.unlink()
+    for g in cm.guidance_files():
+        shutil.copy2(g, gdst / g.name)
+
+    info = probe(clean_video)
+    _place(Path(clean_video), ws / "public" / "clean.mp4")
+    fps = info.fps if info.fps and info.fps > 0 else float(edl.fps or 30.0)
+    meta = {
+        "fps": fps, "width": info.width, "height": info.height,
+        "durationInFrames": max(1, round(info.duration * fps)), "duration_s": round(info.duration, 3),
+    }
+    (ws / "public").mkdir(parents=True, exist_ok=True)
+    (ws / "public" / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    transcript_info: dict = {"present": False}
+    if transcript is not None:
+        tdoc = clean_timeline_transcript(transcript, edl)
+        (ws / "public" / "transcript.json").write_text(
+            json.dumps(tdoc, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+        transcript_info = {
+            "present": True, "timeline": "clean", "provider": tdoc["provider"], "model": tdoc["model"],
+            "language": tdoc["language"], "segments": len(tdoc["segments"]),
+        }
+
+    ref_entries = _stage_references(refs, ws)
+    brand_info = _stage_brand(brand_source, ws)
+
+    (cdir / "request.txt").write_text(request, encoding="utf-8")
+    clean_sha = file_sha(ws / "public" / "clean.mp4")
+    manifest = {
+        "creative_motion": cm.manifest(),
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "clean": {
+            "file": "workspace/public/clean.mp4", "sha": clean_sha, "duration_s": meta["duration_s"],
+            "fps": fps, "width": info.width, "height": info.height, "scoped_version": scoped_version,
+            "derived_from": _public_relpath(Path(clean_video), project_root),
+        },
+        "transcript": transcript_info,
+        "references": ref_entries,
+        "brand": brand_info,
+        "request_sha": hashlib.sha256(request.encode("utf-8")).hexdigest()[:16],
+    }
+    manifest_path(edit_dir).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    (ws / "INSTRUCTIONS.md").write_text(_instructions(manifest, request, ws), encoding="utf-8")
+    return manifest
+
+
+__all__ = [
+    "CREATIVE_DIRNAME", "build_workspace", "clean_timeline_transcript", "creative_dir", "file_sha",
+    "load_manifest", "manifest_path", "workspace_dir",
+]

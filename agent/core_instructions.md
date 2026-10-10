@@ -242,3 +242,17 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
 - Don't rename the project away from the neutral `video-edit-agent` /
   `videoedit` names, and never introduce a client/company name into the
   codebase — see `core/config.py` for the one place branding is configured.
+
+## Creative scope (`--scope creative`) — direct Remotion path
+
+`videoedit edit <video> --scope creative --request "<user words>"` cuts the clean video
+(pauses + retakes only), then stages `edit/creative/workspace/` with the clean video, the
+clean-timeline transcript, the real references (plus frames/contact sheets), brand assets
+and the product-owned guidance in `src/video_edit_agent/creative_motion/guidance/`.
+
+You (the model) read `workspace/INSTRUCTIONS.md`, write `edit/creative/brief.md`, then write
+TSX in `workspace/src/` directly. Tools: `videoedit studio render|frames|matte|lint|moments|status`.
+Render only after the runtime is ready; `studio install --approve` is the only networked step.
+Check rendered frames yourself and revise. User direction outranks inferred choices; never
+translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
+pipeline; the two are never mixed.

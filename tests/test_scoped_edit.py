@@ -51,8 +51,10 @@ def test_pauses_plus_captions_is_content_and_only_that():
     assert "b-roll" in s.skipped()
 
 
-def test_creative_and_legacy_run_the_full_pipeline():
-    assert EditScope.from_request("creative").runs_full_pipeline
+def test_only_legacy_runs_the_old_full_pipeline():
+    # Pass 2: `creative` is the direct-Remotion path (clean cut + workspace), not the old pipeline.
+    assert EditScope.from_request("creative").is_creative
+    assert not EditScope.from_request("creative").runs_full_pipeline
     assert EditScope.from_request("legacy").runs_full_pipeline
     assert EditScope.from_request("legacy").skipped() == []
 

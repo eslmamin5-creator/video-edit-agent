@@ -1,0 +1,207 @@
+"""The thin creative tools: render, matte, lint. Each does one mechanical thing and judges nothing visual."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from video_edit_agent.creative_motion import moments as moments_mod
+from video_edit_agent.creative_motion import runtime as runtime_mod
+from video_edit_agent.creative_motion.runtime import StudioUnavailable
+
+_STATIC_FILE_RE = re.compile(r"""staticFile\(\s*(["'`])(?P<p>[^"'`]+)\1\s*\)""")
+_ARABIC_RUN_RE = re.compile(r"[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿][؀-ۿݐ-ݿ"
+                            r"ﭐ-﷿ﹰ-﻿\s]*")
+_DIACRITICS_RE = re.compile(r"[ً-ٰٟـ]")
+SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
+
+
+def _meta(workspace: Path) -> dict:
+    p = Path(workspace) / "public" / "meta.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise StudioUnavailable("The workspace is not initialised (public/meta.json missing): run init first.") from exc
+
+
+# --- render ---------------------------------------------------------------------------------------------------
+
+
+def frame_range(start: float | None, end: float | None, meta: dict) -> tuple[int, int] | None:
+    """Inclusive Remotion frame range for a seconds range on the clean timeline, or None for the whole video."""
+    if start is None and end is None:
+        return None
+    fps, total = float(meta["fps"]), int(meta["durationInFrames"])
+    a = max(0, math.floor((start or 0.0) * fps))
+    b = total - 1 if end is None else min(total - 1, math.ceil(end * fps) - 1)
+    if b < a:
+        raise ValueError(f"empty render range: {start}s..{end}s")
+    return a, b
+
+
+def render(
+    workspace: Path, out_path: Path, *, start: float | None = None, end: float | None = None,
+    composition: str = "Main", preview: bool = True, timeout: float = 1800,
+) -> Path:
+    """Renders the whole composition or a time range with the workspace's own Remotion install and a browser
+    already on this machine. Raises StudioUnavailable (with what is missing) when the runtime is not ready."""
+    ws = Path(workspace)
+    rt = runtime_mod.require_ready(ws)
+    meta = _meta(ws)
+    rng = frame_range(start, end, meta)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(rt.remotion_cli), "render", "src/index.ts", composition, str(out_path.resolve()),
+           "--browser-executable", str(rt.browser), "--log", "error"]
+    if rng is not None:
+        cmd += ["--frames", f"{rng[0]}-{rng[1]}"]
+    if preview:
+        cmd += ["--scale", "0.5", "--crf", "30"]
+    proc = subprocess.run(cmd, cwd=str(ws), capture_output=True, text=True, timeout=timeout, check=False)
+    if proc.returncode != 0 or not out_path.is_file():
+        raise StudioUnavailable(f"Remotion render failed:\n{(proc.stderr or proc.stdout)[-1800:]}")
+    return out_path
+
+
+# --- matte (generic subject cutout primitive) ----------------------------------------------------------------
+
+
+@dataclass
+class MatteResult:
+    path: Path
+    public_name: str  # what to pass to staticFile()
+
+
+def make_matte(
+    workspace: Path, clean_video: Path, cache_dir: Path, *, start: float, end: float, name: str,
+) -> MatteResult:
+    """Subject cutout (alpha WebM) of the clean video between start..end, staged under public/matte/.
+    It is a primitive: where the cutout goes in the layer stack is the model's decision in TSX."""
+    from video_edit_agent.core.media import run
+    from video_edit_agent.subject import detect
+    from video_edit_agent.subject.compositor import render_subject_cutout
+
+    if not detect.is_available():
+        raise StudioUnavailable(
+            "Subject isolation is not available (needs the 'subject' extra: mediapipe + opencv). "
+            "Text behind the speaker cannot be done truthfully without it."
+        )
+    if end <= start:
+        raise ValueError("matte range is empty")
+    meta = _meta(workspace)
+    cut = render_subject_cutout(
+        Path(clean_video), start, end, Path(cache_dir), output_fps=float(meta["fps"]),
+        output_size=(int(meta["width"]), int(meta["height"])), refine=True,
+    )
+    if cut is None:
+        raise StudioUnavailable("No usable subject mask was found in that range.")
+    safe = re.sub(r"[^\w\-]+", "_", name).strip("_") or "matte"
+    out = Path(workspace) / "public" / "matte" / f"{safe}.webm"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    proc = run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(cut), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+         "-b:v", "0", "-crf", "30", str(out)],
+        timeout=600,
+    )
+    if proc.returncode != 0 or not out.is_file():
+        raise StudioUnavailable(f"Could not encode the alpha cutout as WebM: {proc.stderr[-400:]}")
+    return MatteResult(path=out, public_name=f"matte/{out.name}")
+
+
+# --- lint (technical validity only) --------------------------------------------------------------------------
+
+
+@dataclass
+class Finding:
+    level: str  # "error" | "warning"
+    code: str
+    message: str
+
+    def as_dict(self) -> dict:
+        return {"level": self.level, "code": self.code, "message": self.message}
+
+
+def _norm_arabic(text: str) -> str:
+    return re.sub(r"\s+", " ", _DIACRITICS_RE.sub("", text)).strip()
+
+
+def _allowed_text(creative_dir: Path, workspace: Path) -> str:
+    parts: list[str] = []
+    tp = workspace / "public" / "transcript.json"
+    if tp.is_file():
+        try:
+            doc = json.loads(tp.read_text(encoding="utf-8"))
+            parts += [s.get("text", "") for s in doc.get("segments", [])]
+        except (OSError, ValueError):
+            pass
+    for extra in (creative_dir / "request.txt", creative_dir / "approved_text.txt"):
+        if extra.is_file():
+            parts.append(extra.read_text(encoding="utf-8"))
+    return _norm_arabic(" ".join(parts))
+
+
+def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
+    """Technical checks only: workspace shape, missing assets, timing bounds, on-screen Arabic that is neither
+    spoken, requested nor listed in `approved_text.txt`. It reports; it never edits text and never scores looks."""
+    cdir = Path(creative_dir)
+    ws = cdir / "workspace"
+    out: list[Finding] = []
+    for rel in ("package.json", "src/index.ts", "src/Root.tsx", "public/clean.mp4", "public/meta.json"):
+        if not (ws / rel).is_file():
+            out.append(Finding("error", "missing-workspace-file", f"{rel} is missing from the workspace"))
+    if out:
+        return out
+    meta = _meta(ws)
+    duration = float(meta["duration_s"])
+    if clean_sha is not None:
+        from video_edit_agent.creative_motion.workspace import file_sha
+
+        if file_sha(ws / "public" / "clean.mp4") != clean_sha:
+            out.append(Finding("error", "stale-clean-video", "public/clean.mp4 differs from the recorded clean video"))
+    if not (cdir / "brief.md").is_file():
+        out.append(Finding("warning", "no-brief", "edit/creative/brief.md has not been written"))
+
+    allowed = _allowed_text(cdir, ws)
+    sources = [p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES]
+    for p in sources:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        rel = p.relative_to(ws).as_posix()
+        for m in _STATIC_FILE_RE.finditer(text):
+            ref = m.group("p")
+            if "${" in ref:
+                continue
+            if not (ws / "public" / ref).exists():
+                out.append(Finding("error", "missing-asset", f"{rel}: staticFile('{ref}') does not exist in public/"))
+        for m in _ARABIC_RUN_RE.finditer(text):
+            run_text = _norm_arabic(m.group(0))
+            if len(run_text) >= 2 and run_text not in allowed:
+                out.append(Finding(
+                    "warning", "arabic-text-not-from-speech",
+                    f"{rel}: on-screen Arabic '{run_text}' is not in the transcript, the request or "
+                    "approved_text.txt; confirm with the user before using it",
+                ))
+
+    data = moments_mod.load(cdir)
+    seen: set[str] = set()
+    for m in data["moments"]:
+        mid = str(m.get("id", "?"))
+        if mid in seen:
+            out.append(Finding("error", "duplicate-moment-id", f"moment id '{mid}' is used twice"))
+        seen.add(mid)
+        try:
+            s, e = float(m["start"]), float(m["end"])
+        except (KeyError, TypeError, ValueError):
+            out.append(Finding("error", "moment-timing", f"moment '{mid}' needs numeric start and end"))
+            continue
+        if not (0 <= s < e <= duration + 0.05):
+            out.append(Finding(
+                "error", "moment-timing",
+                f"moment '{mid}' {s}s..{e}s is outside the clean video (0..{duration}s) or empty",
+            ))
+    return out
+
+
+__all__ = ["Finding", "MatteResult", "frame_range", "lint", "make_matte", "render"]

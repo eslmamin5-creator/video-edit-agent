@@ -7,7 +7,8 @@ not wake captions, B-roll, motion, references, Gemini or the Creative Director.
 Modes:
   surgical  cut pauses / retakes / trim the head or tail. Minimum capability set, local-first.
   content   surgical + captions.
-  creative  the full pipeline plus the Creative Director (what `edit` did before scoping).
+  creative  a clean cut (pauses + retakes) staged into a direct-Remotion workspace the model designs in.
+            It does NOT run the legacy pipeline, StyleDNA or the Creative Director.
   legacy    the previous end-to-end behaviour, unchanged.
 """
 from __future__ import annotations
@@ -81,7 +82,12 @@ class EditScope:
 
     @property
     def runs_full_pipeline(self) -> bool:
-        return self.mode in (CREATIVE, LEGACY)
+        """Only `legacy` runs the old end-to-end pipeline."""
+        return self.mode == LEGACY
+
+    @property
+    def is_creative(self) -> bool:
+        return self.mode == CREATIVE
 
     @property
     def trims(self) -> bool:
@@ -90,12 +96,14 @@ class EditScope:
     @property
     def needs_asr(self) -> bool:
         """Word timing is needed only for pause/retake decisions and captions. A pure trim never transcribes."""
-        return self.runs_full_pipeline or self.cut_pauses or self.remove_retakes or self.captions
+        return self.runs_full_pipeline or self.is_creative or self.cut_pauses or self.remove_retakes or self.captions
 
     def active(self) -> list[str]:
         """Human-readable capabilities this scope will use (what the run announces)."""
+        if self.is_creative:
+            return ["clean cut", "direct Remotion workspace"]
         if self.runs_full_pipeline:
-            return ["full editing pipeline"] + (["creative director"] if self.mode == CREATIVE else [])
+            return ["full editing pipeline (legacy)"]
         out: list[str] = []
         if self.needs_asr:
             out.append("local speech timing")
@@ -111,7 +119,7 @@ class EditScope:
         return out
 
     def skipped(self) -> list[str]:
-        if self.runs_full_pipeline:
+        if self.runs_full_pipeline or self.is_creative:
             return []
         extra = [] if self.captions else ["captions"]
         return extra + list(_NEVER_IN_SCOPED_RUNS)
