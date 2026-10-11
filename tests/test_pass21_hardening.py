@@ -364,3 +364,62 @@ def test_wording_is_preserved_verbatim_through_remap():
     tr = _tr([("إزيّك", 0.0, 0.5), ("يا", 0.5, 0.7), ("باشا", 0.7, 1.2)])
     out = workspace.clean_timeline_transcript(tr, _two_clip_edl((0.0, 0.6), (0.6, 1.2)))
     assert [w["word"] for w in _words(out)] == ["إزيّك", "يا", "باشا"]
+
+
+# ---- creative treatment quality (guidance content) -------------------------------------------------------------
+
+
+def _guidance_text() -> str:
+    from video_edit_agent import creative_motion as cm
+
+    raw = " ".join(p.read_text(encoding="utf-8") for p in cm.guidance_files()).lower()
+    return " ".join(raw.split())
+
+
+@pytest.mark.parametrize("needles", [
+    ("what visual idea best communicates", "visual purpose"),      # semantic visual purpose
+    ("timeline storyboard", "entrance", "exit"),                    # timeline treatment + motion
+    ("same speaker scale", "visual resets", "neighboring"),         # scene variety
+    ("self-challenge", "strongest visual surprise"),                # self-challenge
+    ("flows into the next beat", "connect"),                        # motion continuity
+    ("asset preparation", "cutouts", "prefer real project assets"),  # asset thinking
+    ("reference analysis", "vocabulary", "not a template"),         # reference grammar
+    ("user", "outranks"),                                           # user direction wins
+])
+def test_guidance_covers_the_treatment_principles(needles):
+    text = _guidance_text()
+    for n in needles:
+        assert n in text, n
+
+
+def test_guidance_orders_the_phases_and_forbids_skipping_to_tsx():
+    text = _guidance_text()
+    order = ["content understanding", "reference analysis", "creative treatment", "timeline storyboard",
+             "self-challenge", "asset preparation", "remotion implementation", "whole-video"]
+    pos = [text.find(k) for k in order]
+    assert all(p >= 0 for p in pos) and pos == sorted(pos)
+    assert "do not skip" in text
+
+
+def test_guidance_is_free_markdown_with_no_schema_or_effect_taxonomy_or_private_material():
+    text = _guidance_text()
+    assert "no schema" in text and "no effect list" in text
+    import re
+
+    for banned in (r"brand a", r"neu", "dynamiccreativescene", "styledna", "hyperframes", r"enum"):
+        assert not re.search(banned, text), banned
+    # no Python-side scene-mode taxonomy was introduced
+    src = (REPO / "src" / "video_edit_agent" / "creative_motion")
+    code = "\n".join(p.read_text(encoding="utf-8") for p in src.glob("*.py")).lower()
+    for mode in ("takeover", "collage", "quiet reset"):
+        assert mode not in code, mode
+
+
+def test_instructions_direct_treatment_before_tsx(tmp_path):
+    manifest = {
+        "clean": {"duration_s": 3, "width": 320, "height": 568, "fps": 30}, "references": [],
+        "brand": {"present": False}, "creative_motion": {"creative_motion_version": "x"},
+    }
+    text = workspace._instructions(manifest, "اعمل مونتاج بنفس روح الريفرنسات", tmp_path)
+    assert text.index("storyboard") < text.index("Write Remotion TSX")
+    assert "before writing substantial tsx" in " ".join(text.lower().split()) and "اعمل مونتاج بنفس روح الريفرنسات" in text

@@ -50,5 +50,7 @@ Everything else is your judgment.
 
 - A moment earns a designed treatment only when the content gives it one. Many
   moments should be the clean video, untouched.
-- Vary what you do; repeating one trick across the whole video reads as a template.
+- Vary what you do: scale, crop, density, background and mode of the speaker. Repeating one trick across the
+  whole video reads as a template. Visual resets and quiet beats are part of the design.
+- Ask "what visual idea best communicates this meaning?", not "which layout can I reuse?".
 - Coherence: the same type, palette, easing family and margins throughout.

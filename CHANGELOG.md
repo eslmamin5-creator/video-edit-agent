@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Creative treatment quality
+- Product-owned creative guidance (v1.1.0) now directs content understanding, reference grammar analysis, a creative
+  treatment with a semantic timeline storyboard, a variation / art-direction self-challenge, asset preparation and
+  per-moment plus whole-video QA, in that order, in free Markdown (no schema, no effect taxonomy).
+
 ### Pass 2.1 - product hardening
 - **Checkout isolation:** `scripts/videoedit(.cmd)` and `python -m video_edit_agent` run exactly one checkout's code
   (no install, no PYTHONPATH). Every command warns on stderr when run inside a different videoedit checkout than the one

@@ -349,13 +349,16 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "## Steps",
         "",
         (
-            "1. Write `../brief.md` (free markdown) before substantial work; list the moments you will "
-            "design in `../moments.json` (id, start, end, concept, why)."
+            "1. Understand the content, analyse the reference frames as a visual grammar, then write the creative "
+            "treatment and a timeline storyboard in `../brief.md` (free markdown; see `guidance/03_brief_and_qa.md`). "
+            "A short request does not mean a shallow treatment."
         ),
-        "2. Write Remotion TSX in `src/`.",
-        "3. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
-        "4. Look at the frames, compare with the reference frames, revise the TSX, render again.",
-        "5. `videoedit studio lint <video>` for technical checks only.",
+        "2. Challenge the storyboard for repetition and timidity BEFORE writing substantial TSX.",
+        "3. Prepare the assets it needs; register the designed moments in `../moments.json` (id, start, end, concept, why).",
+        "4. Write Remotion TSX in `src/`.",
+        "5. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
+        "6. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
+        "7. `videoedit studio lint <video>` for technical checks only.",
         "",
         "Tools: `videoedit studio status|install|render|frames|matte|lint|moments <video>`.",
         "",
