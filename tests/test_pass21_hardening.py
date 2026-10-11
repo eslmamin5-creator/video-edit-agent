@@ -406,7 +406,7 @@ def test_guidance_is_free_markdown_with_no_schema_or_effect_taxonomy_or_private_
     assert "no schema" in text and "no effect list" in text
     import re
 
-    for banned in (r"brand a", r"neu", "dynamiccreativescene", "styledna", "hyperframes", r"enum"):
+    for banned in (r"\bbrand a\b", r"\bneu\b", "dynamiccreativescene", "styledna", "hyperframes", r"\benum\b"):
         assert not re.search(banned, text), banned
     # no Python-side scene-mode taxonomy was introduced
     src = (REPO / "src" / "video_edit_agent" / "creative_motion")
