@@ -298,7 +298,7 @@ def test_unstructured_loose_kit_resolves_and_is_staged_not_blocked(tmp_path):
 def test_merge_loose_references_dedupes_and_records_provenance(tmp_path):
     video = _prepare_inputs(tmp_path)
     (tmp_path / "refs").mkdir()
-    _touch(tmp_path / "refs" / "a.mp4")
+    _touch(tmp_path / "refs" / "a.mp4", b"different")
     edit = tmp_path / "edit"
     edit.mkdir()
     inv = refs_mod.discover_refs(tmp_path)
