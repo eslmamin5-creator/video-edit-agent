@@ -119,7 +119,8 @@ def test_runtime_identity_reports_package_and_flags_a_checkout_mismatch(tmp_path
     ident = runtime_identity.collect_identity(Path.cwd(), offline=True)
     assert ident.version and ident.package_path and "videoedit" in ident.header()
     elsewhere = tmp_path / "other-repo"
-    elsewhere.mkdir()
+    (elsewhere / "src" / "video_edit_agent").mkdir(parents=True)  # another videoedit checkout
+    (elsewhere / "src" / "video_edit_agent" / "__init__.py").write_text("", encoding="utf-8")
     if shutil.which("git"):
         subprocess.run(["git", "init", "-q", str(elsewhere)], check=True, capture_output=True)
         mismatched = runtime_identity.collect_identity(elsewhere, offline=True)

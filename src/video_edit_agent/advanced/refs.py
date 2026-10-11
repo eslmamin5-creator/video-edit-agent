@@ -151,3 +151,96 @@ def discover_brand_assets(project_root: Path | str) -> BrandInventory:
         else:
             inv.ignored.append(p)
     return inv
+
+
+# --- loose project-root assets ---------------------------------------------------------------------------------
+# A simple project folder is just files side by side: the source video, a few reference clips or pictures, a logo, a
+# palette image, fonts, a brand-guide PDF, a script. Nothing here needs a `refs/` or `brand/` folder or a filename
+# convention beyond generic words ("logo", "palette"). Only the TOP LEVEL of a folder is read, never its
+# sub-folders, so generated output (`edit/`, renders, exports, caches) is never mistaken for a reference.
+
+GENERATED_DIRNAMES = frozenset({
+    "edit", "output", "outputs", "export", "exports", "render", "renders", "cache", "tmp", "temp", "node_modules",
+    "build", "dist", "__pycache__",
+})
+SCRIPT_EXTS = (".txt", ".md", ".docx", ".rtf")
+_PALETTE_WORDS = ("palette", "colors", "colours", "colour", "swatch", "ألوان", "الوان")
+_LOGO_WORDS = ("logo", "wordmark", "brandmark", "monogram", "emblem", "شعار", "لوجو")
+
+
+@dataclass
+class RootAssets:
+    """What was found loose in a project folder, by role. Paths are local (read-only use); persist names only."""
+    folder: Path
+    reference_videos: list[Path] = field(default_factory=list)
+    reference_images: list[Path] = field(default_factory=list)
+    reference_gifs: list[Path] = field(default_factory=list)
+    logos: list[Path] = field(default_factory=list)
+    palettes: list[Path] = field(default_factory=list)
+    fonts: list[Path] = field(default_factory=list)
+    guides: list[Path] = field(default_factory=list)
+    scripts: list[Path] = field(default_factory=list)
+    ignored: list[Path] = field(default_factory=list)
+
+    @property
+    def references(self) -> list[Path]:
+        return [*self.reference_images, *self.reference_videos, *self.reference_gifs]
+
+    @property
+    def brand_files(self) -> list[Path]:
+        return [*self.logos, *self.palettes, *self.fonts, *self.guides]
+
+    @property
+    def empty(self) -> bool:
+        return not (self.references or self.brand_files or self.scripts)
+
+
+def discover_root_assets(
+    folder: Path | str, *, exclude: list[Path | str] | tuple[Path | str, ...] = (),
+) -> RootAssets:
+    """Classify the files lying loose at the top of `folder`. `exclude` lists files that must not be counted (the
+    source video itself); folders are never entered. Safe on a missing folder."""
+    folder = Path(folder)
+    out = RootAssets(folder=folder)
+    if not folder.is_dir() or folder.name.lower() in GENERATED_DIRNAMES:
+        return out  # a generated-output folder is never a source of references
+    skip = set()
+    for item in exclude:
+        try:
+            skip.add(Path(item).resolve())
+        except OSError:
+            continue
+    for p in sorted(folder.iterdir(), key=lambda q: q.name.lower()):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        try:
+            if p.resolve() in skip:
+                continue
+        except OSError:
+            continue
+        ext, name = p.suffix.lower(), p.name.lower()
+        if ext in FONT_EXTS or ext == ".ttc":
+            out.fonts.append(p)
+        elif ext in DOC_EXTS:
+            out.guides.append(p)
+        elif ext in IMAGE_EXTS or ext == ".svg":
+            if any(w in name for w in _LOGO_WORDS):
+                out.logos.append(p)
+            elif any(w in name for w in _PALETTE_WORDS):
+                out.palettes.append(p)
+            elif ext == ".svg":
+                out.logos.append(p)
+            else:
+                out.reference_images.append(p)
+        elif ext in VIDEO_EXTS:
+            out.reference_videos.append(p)
+        elif ext in GIF_EXTS:
+            out.reference_gifs.append(p)
+        elif ext in SCRIPT_EXTS:
+            if any(w in name for w in _PALETTE_WORDS):
+                out.palettes.append(p)
+            else:
+                out.scripts.append(p)
+        else:
+            out.ignored.append(p)
+    return out

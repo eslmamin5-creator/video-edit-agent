@@ -83,6 +83,7 @@ def resolve_brand_source(
     state_dir: Path | str | None = None,
     cache_dir: Path | str | None = None,
     resolver=None,
+    loose_kit=None,
 ) -> BrandSource:
     """Brand precedence: (1) an explicitly supplied brand path, (2) the
     project-local `brand/brand.yaml`, (3) the project-local unstructured brand
@@ -91,7 +92,8 @@ def resolve_brand_source(
     An explicit path that holds no profile is an error -- the user pointed at
     it -- while the other tiers fall through. A real kit whose profile cannot
     be produced blocks (`BrandSource.blocked`) instead of silently using the
-    neutral default."""
+    neutral default. `loose_kit` is a kit assembled from brand files lying loose in the project folder (no `brand/`
+    folder); it takes the kit tier only when the project has no `brand/` kit of its own."""
     if brand_path:
         base = Path(brand_path)
         for candidate in ([base] + ([base / name] if name else [])):
@@ -102,17 +104,19 @@ def resolve_brand_source(
         local = Path(project_root) / "brand"
         if (local / "brand.yaml").is_file():
             return BrandSource(load_brand_from_dir(local, name), SOURCE_PROJECT, local)
-        if state_dir is not None and local.is_dir():
+        if state_dir is not None and (local.is_dir() or (loose_kit is not None and not loose_kit.empty)):
             from video_edit_agent.brand.kit import discover_brand_kit
             from video_edit_agent.brand.resolver import STATUS_READY, resolve_kit_brand
 
             kit = discover_brand_kit(local)
+            if kit.empty and loose_kit is not None:
+                kit = loose_kit
             if not kit.empty:
                 res = resolve_kit_brand(kit, state_dir, cache_dir or Path(state_dir) / "cache", resolver=resolver)
                 if res.status == STATUS_READY and res.brand is not None:
-                    return BrandSource(res.brand, SOURCE_KIT, local, kit, res.profile_id, res.profile_path,
+                    return BrandSource(res.brand, SOURCE_KIT, kit.folder, kit, res.profile_id, res.profile_path,
                                        res.status, tuple(res.notes))
-                return BrandSource(DEFAULT_BRAND, SOURCE_KIT_PENDING, local, kit, "", res.request_path,
+                return BrandSource(DEFAULT_BRAND, SOURCE_KIT_PENDING, kit.folder, kit, "", res.request_path,
                                    res.status, tuple(res.notes))
     if name and name != DEFAULT_BRAND.name:
         return BrandSource(load_brand(name, builtin_root), SOURCE_BUILTIN, brand_dir(name, builtin_root))

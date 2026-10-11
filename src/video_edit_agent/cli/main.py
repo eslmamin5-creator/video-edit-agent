@@ -72,6 +72,26 @@ def _root(
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
         raise typer.Exit()
+    _warn_on_checkout_mismatch()
+
+
+def _warn_on_checkout_mismatch() -> None:
+    """If the current directory is inside a videoedit checkout other than the one whose code is running, say so on
+    stderr before doing anything (a stale global install silently executing another worktree). Cheap: no git."""
+    import sys
+
+    from video_edit_agent.bootstrap import shared_runtime
+    from video_edit_agent.core import runtime_identity
+
+    loaded = shared_runtime.package_checkout_root()
+    if loaded is None:
+        return
+    here = Path.cwd().resolve()
+    for d in [here, *here.parents][:8]:
+        if runtime_identity.is_videoedit_checkout(d):
+            if d.resolve() != Path(loaded).resolve():
+                print(f"WARNING: {runtime_identity.mismatch_message(str(d), str(loaded))}", file=sys.stderr)
+            return
 
 
 def _project_of(video_or_dir: Path) -> Path:

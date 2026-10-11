@@ -18,9 +18,10 @@ class MediaError(RuntimeError):
     pass
 
 
-def run(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Run an external command as an argument array. Never pass shell=True."""
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+def run(cmd: list[str], timeout: float | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run an external command as an argument array. Never pass shell=True. `env` is an explicit child environment
+    (e.g. with the product temp root); None inherits this process's."""
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env)
 
 
 @dataclass

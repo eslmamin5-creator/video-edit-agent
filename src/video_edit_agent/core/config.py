@@ -70,6 +70,9 @@ class AppConfig(BaseModel):
     # simple_diagram) stays experimental and OFF by default for any new project.
     # One of "off" | "experimental".
     motion_graphics_mode: str = "off"
+    # Scratch folder for heavy subprocesses (Remotion/FFmpeg/browser). None = the product default
+    # (see core/temp_root.py); the VIDEOEDIT_TEMP_ROOT environment variable wins over this.
+    temp_root: str | None = None
 
     # ---- persistence -------------------------------------------------
 

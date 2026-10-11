@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from video_edit_agent.core import temp_root as temp_mod
 from video_edit_agent.creative_motion import moments as moments_mod
 from video_edit_agent.creative_motion import runtime as runtime_mod
 from video_edit_agent.creative_motion.runtime import StudioUnavailable
@@ -17,6 +18,8 @@ _ARABIC_RUN_RE = re.compile(r"[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿][؀-ۿݐ-ݿ"
                             r"ﭐ-﷿ﹰ-﻿\s]*")
 _DIACRITICS_RE = re.compile(r"[ً-ٰٟـ]")
 SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
+_AUDIO_TAG_RE = re.compile(r"<(?:Html5)?Audio\b")
+_VIDEO_TAG_RE = re.compile(r"<(?:Html5Video|OffthreadVideo|Video)\b(?P<attrs>.*?)/?>", re.DOTALL)
 
 
 def _meta(workspace: Path) -> dict:
@@ -45,25 +48,61 @@ def frame_range(start: float | None, end: float | None, meta: dict) -> tuple[int
 def render(
     workspace: Path, out_path: Path, *, start: float | None = None, end: float | None = None,
     composition: str = "Main", preview: bool = True, timeout: float = 1800,
+    temp: temp_mod.TempRoot | None = None, on_warning=None,
 ) -> Path:
     """Renders the whole composition or a time range with the workspace's own Remotion install and a browser
-    already on this machine. Raises StudioUnavailable (with what is missing) when the runtime is not ready."""
+    already on this machine. Raises StudioUnavailable (with what is missing) when the runtime is not ready or the
+    scratch disk is obviously too small.
+
+    Scratch files go to the product temp root (`temp`, default: resolved from env/config/project), passed to the
+    child process only: the user's own TEMP/TMP are never changed."""
     ws = Path(workspace)
     rt = runtime_mod.require_ready(ws)
     meta = _meta(ws)
     rng = frame_range(start, end, meta)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if temp is None:
+        from video_edit_agent.core.config import AppConfig
+
+        # <video dir>/edit/creative/workspace -> <video dir>
+        project_dir = ws.parents[2] if len(ws.parents) > 2 else None
+        cfg = AppConfig.load(project_dir=project_dir) if project_dir is not None else None
+        temp = temp_mod.resolve_temp_root(config=cfg, edit_dir=ws.parents[1] if len(ws.parents) > 1 else None)
+    frames = int(meta["durationInFrames"]) if rng is None else rng[1] - rng[0] + 1
+    check = temp_mod.check_disk_space(
+        temp, temp_mod.estimate_render_bytes(
+            frames=frames, width=int(meta["width"]), height=int(meta["height"]), scale=0.5 if preview else 1.0,
+        ),
+    )
+    if not check.ok:
+        raise StudioUnavailable(check.message or "not enough disk space for this render")
+    if check.warning and on_warning is not None:
+        on_warning(check.warning)
+
     cmd = [str(rt.remotion_cli), "render", "src/index.ts", composition, str(out_path.resolve()),
            "--browser-executable", str(rt.browser), "--log", "error"]
     if rng is not None:
         cmd += ["--frames", f"{rng[0]}-{rng[1]}"]
     if preview:
         cmd += ["--scale", "0.5", "--crf", "30"]
-    proc = subprocess.run(cmd, cwd=str(ws), capture_output=True, text=True, timeout=timeout, check=False)
+    proc = subprocess.run(
+        cmd, cwd=str(ws), capture_output=True, text=True, timeout=timeout, check=False,
+        env=temp_mod.subprocess_env(temp),
+    )
     if proc.returncode != 0 or not out_path.is_file():
         raise StudioUnavailable(f"Remotion render failed:\n{(proc.stderr or proc.stdout)[-1800:]}")
     return out_path
+
+
+def _project_temp(workspace: Path) -> temp_mod.TempRoot:
+    ws = Path(workspace)
+    from video_edit_agent.core.config import AppConfig
+
+    project_dir = ws.parents[2] if len(ws.parents) > 2 else None
+    cfg = AppConfig.load(project_dir=project_dir) if project_dir is not None else None
+    return temp_mod.resolve_temp_root(config=cfg, edit_dir=ws.parents[1] if len(ws.parents) > 1 else None)
 
 
 # --- matte (generic subject cutout primitive) ----------------------------------------------------------------
@@ -104,7 +143,7 @@ def make_matte(
     proc = run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(cut), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
          "-b:v", "0", "-crf", "30", str(out)],
-        timeout=600,
+        timeout=600, env=temp_mod.subprocess_env(_project_temp(workspace)),
     )
     if proc.returncode != 0 or not out.is_file():
         raise StudioUnavailable(f"Could not encode the alpha cutout as WebM: {proc.stderr[-400:]}")
@@ -141,6 +180,43 @@ def _allowed_text(creative_dir: Path, workspace: Path) -> str:
         if extra.is_file():
             parts.append(extra.read_text(encoding="utf-8"))
     return _norm_arabic(" ".join(parts))
+
+
+def _has_audible_source(texts: list[str]) -> bool:
+    """True when some composition source plays sound: an <Audio>, or a video element that is not muted."""
+    for text in texts:
+        if _AUDIO_TAG_RE.search(text):
+            return True
+        for m in _VIDEO_TAG_RE.finditer(text):
+            attrs = m.group("attrs")
+            if not re.search(r"\bmuted\b", attrs) and not re.search(r"volume=\{\s*0\s*\}", attrs):
+                return True
+    return False
+
+
+def _audio_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
+    from video_edit_agent.creative_motion import audio_check
+
+    if audio_check.is_intentionally_silent(cdir):
+        return []
+    clean = ws / "public" / "clean.mp4"
+    try:
+        from video_edit_agent.core.media import probe
+
+        speaks = probe(clean).has_audio
+    except Exception:  # noqa: BLE001 - lint reports; an unreadable probe is the render's problem
+        return []
+    if not speaks:
+        return []
+    texts = [p.read_text(encoding="utf-8", errors="replace") for p in sources]
+    if _has_audible_source(texts):
+        return []
+    return [Finding(
+        "error", "no-audible-source",
+        "the clean video has speech but no composition source plays audio (every video layer is muted and there is "
+        "no <Audio>): the render would be silent. Add <Audio src={staticFile('clean.mp4')} />, or declare the video "
+        "silent with `videoedit studio silent <video>`.",
+    )]
 
 
 def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
@@ -183,6 +259,8 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
                     f"{rel}: on-screen Arabic '{run_text}' is not in the transcript, the request or "
                     "approved_text.txt; confirm with the user before using it",
                 ))
+
+    out += _audio_findings(cdir, ws, sources)
 
     data = moments_mod.load(cdir)
     seen: set[str] = set()

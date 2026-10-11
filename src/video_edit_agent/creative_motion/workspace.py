@@ -93,24 +93,50 @@ def _safe_name(name: str) -> str:
 # --- transcript on the clean timeline --------------------------------------------------------------------------
 
 
+def _owner_clip(start: float, end: float, clips: list) -> int | None:
+    """Index of the retained range a source-time word belongs to, or None when it lies wholly in a cut.
+
+    A word survives when ANY part of it is inside a retained range, so a word that straddles an edit boundary is
+    never dropped. It is given to exactly ONE range (the one holding most of it; the earlier on a tie), so it is
+    never duplicated across two adjacent ranges either. A zero-length word belongs to the range containing its
+    instant, the boundary instant going to the range that starts there."""
+    if end <= start:
+        for i, c in enumerate(clips):
+            if c.source_in <= start < c.source_out:
+                return i
+        return None
+    best, best_overlap = None, 0.0
+    for i, c in enumerate(clips):
+        overlap = min(end, c.source_out) - max(start, c.source_in)
+        if overlap > best_overlap + 1e-9:
+            best, best_overlap = i, overlap
+    return best
+
+
 def clean_timeline_transcript(transcript: Transcript, edl: EDL) -> dict:
-    """The words the speaker said, retimed onto the clean (cut) video. Wording is never changed: a word is
-    kept whole or dropped whole (by its midpoint), and its text is copied verbatim."""
+    """The words the speaker said, retimed onto the clean (cut) video. Wording is never changed: each word is
+    copied verbatim and is kept whole or dropped whole. A word is kept when any part of it lies inside a retained
+    range (it is then clamped to that range's edges on the clean timeline) and belongs to exactly one range."""
     segs_out: list[dict] = []
-    for clip in sorted(edl.clips, key=lambda c: c.timeline_in):
+    clips = sorted(edl.clips, key=lambda c: c.timeline_in)
+    owner: dict[tuple[int, int], int | None] = {}
+    for si, seg in enumerate(transcript.segments):
+        for wi, w in enumerate(seg.words or []):
+            owner[(si, wi)] = _owner_clip(w.start, w.end, clips)
+    for ci, clip in enumerate(clips):
         offset = clip.timeline_in - clip.source_in
-        for seg in transcript.segments:
+        for si, seg in enumerate(transcript.segments):
             if seg.end < clip.source_in or seg.start > clip.source_out:
                 continue
             if seg.words:
-                kept = [w for w in seg.words if clip.source_in <= (w.start + w.end) / 2 <= clip.source_out]
+                kept = [w for wi, w in enumerate(seg.words) if owner[(si, wi)] == ci]
                 if not kept:
                     continue
                 words = [
                     {
                         "word": w.word,
-                        "start": round(max(clip.timeline_in, w.start + offset), 3),
-                        "end": round(min(clip.timeline_out, w.end + offset), 3),
+                        "start": round(min(max(clip.timeline_in, w.start + offset), clip.timeline_out), 3),
+                        "end": round(max(min(clip.timeline_out, w.end + offset), clip.timeline_in), 3),
                         "confidence": w.confidence,
                     }
                     for w in kept
@@ -138,7 +164,24 @@ def clean_timeline_transcript(transcript: Transcript, edl: EDL) -> dict:
 # --- staging -------------------------------------------------------------------------------------------------
 
 
-def _stage_references(refs: RefsInventory | None, ws: Path) -> list[dict]:
+def _origin_key(path: Path) -> str:
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return str(path)
+
+
+def _stage_documents(documents: list[Path] | None, ws: Path) -> list[dict]:
+    """Loose scripts/notes: copied to `docs/` (outside `public/`, so never bundled) and listed by name only."""
+    out: list[dict] = []
+    for i, src in enumerate(documents or [], start=1):
+        rel = f"docs/{_safe_name(src.stem)}{src.suffix.lower()}"
+        _place(src, ws / rel)
+        out.append({"id": f"doc-{i:02d}", "name": src.name, "file": rel, "sha": file_sha(src)})
+    return out
+
+
+def _stage_references(refs: RefsInventory | None, ws: Path, origins: dict | None = None) -> list[dict]:
     out: list[dict] = []
     if refs is None or refs.empty:
         return out
@@ -147,6 +190,9 @@ def _stage_references(refs: RefsInventory | None, ws: Path) -> list[dict]:
         ext = src.suffix.lower()
         base = f"ref-{i:02d}-{_safe_name(src.stem)}"
         entry: dict = {"id": f"ref-{i:02d}", "name": src.name, "sha": file_sha(src)}
+        origin = (origins or {}).get(_origin_key(src))
+        if origin:
+            entry["origin"] = origin
         if ext in IMAGE_EXTS or ext == ".gif":
             entry["kind"] = "image" if ext in IMAGE_EXTS else "gif"
             _place(src, pub / f"{base}{ext}")
@@ -168,8 +214,14 @@ def _stage_references(refs: RefsInventory | None, ws: Path) -> list[dict]:
     return out
 
 
+_KIT_ROLE_DIRS = {"font": "fonts", "logo": "logos", "visual_reference": "images", "brand_guide": "guides"}
+
+
 def _stage_brand(brand_source, ws: Path) -> dict:
-    """Copies the brand's own files and writes the resolved profile. Returns a path-free summary."""
+    """Copies the brand's own files and writes the resolved profile. Returns a path-free summary.
+
+    Staging never waits for a profile: when a kit exists but its profile is still unresolved, its files are staged
+    anyway (the designer can read the logo, fonts and guide itself) and the status says it is unresolved."""
     info: dict = {"present": False}
     if brand_source is None:
         return info
@@ -180,32 +232,42 @@ def _stage_brand(brand_source, ws: Path) -> dict:
     if brand_source.notes:
         info["notes"] = list(brand_source.notes)
     dest = ws / "public" / "brand"
-    if not info["present"] or brand_source.blocked:
+    if not info["present"]:
         return info
-    (dest).mkdir(parents=True, exist_ok=True)
-    (dest / "profile.json").write_text(
-        json.dumps(brand_source.brand.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8",
-    )
-    staged: list[str] = []
+    resolved = not brand_source.blocked
+    if resolved:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "profile.json").write_text(
+            json.dumps(brand_source.brand.model_dump(mode="json"), ensure_ascii=False, indent=2), encoding="utf-8",
+        )
     sources: list[tuple[Path, str]] = []
-    folder = brand_source.folder
-    if folder is not None and Path(folder).is_dir():
-        for p in sorted(Path(folder).rglob("*")):
-            if not p.is_file() or p.name.startswith(".") or p.name.lower().endswith(".draft.yaml"):
-                continue
-            ext = p.suffix.lower()
-            if p.stat().st_size > _MAX_BRAND_FILE_BYTES:
-                continue
-            if ext in FONT_EXTS:
-                sources.append((p, "fonts"))
-            elif ext in LOGO_EXTS:
-                sources.append((p, "logos" if "logo" in p.name.lower() else "images"))
-            elif ext == ".pdf":
-                sources.append((p, "guides"))
-    fonts_dir = getattr(brand_source.brand, "fonts_dir", None)
+    kit = getattr(brand_source, "kit", None)
+    if kit is not None:
+        info["origin"] = getattr(kit, "origin", "brand_folder")
+        for a in kit.assets:
+            sub = _KIT_ROLE_DIRS.get(a.role)
+            if sub and a.size <= _MAX_BRAND_FILE_BYTES:
+                sources.append((Path(a.path), sub))
+    else:
+        folder = brand_source.folder
+        if folder is not None and Path(folder).is_dir():
+            for p in sorted(Path(folder).rglob("*")):
+                if not p.is_file() or p.name.startswith(".") or p.name.lower().endswith(".draft.yaml"):
+                    continue
+                ext = p.suffix.lower()
+                if p.stat().st_size > _MAX_BRAND_FILE_BYTES:
+                    continue
+                if ext in FONT_EXTS:
+                    sources.append((p, "fonts"))
+                elif ext in LOGO_EXTS:
+                    sources.append((p, "logos" if "logo" in p.name.lower() else "images"))
+                elif ext == ".pdf":
+                    sources.append((p, "guides"))
+    fonts_dir = getattr(brand_source.brand, "fonts_dir", None) if resolved else None
     if fonts_dir and Path(fonts_dir).is_dir():
         sources += [(p, "fonts") for p in sorted(Path(fonts_dir).iterdir()) if p.suffix.lower() in FONT_EXTS]
     seen: set[str] = set()
+    staged: list[str] = []
     for p, kind in sources:
         rel = f"{kind}/{_safe_name(p.stem)}{p.suffix.lower()}"
         if rel in seen:
@@ -227,6 +289,7 @@ def _public_relpath(path: Path, root: Path) -> str:
 
 def _instructions(manifest: dict, request: str, ws: Path) -> str:
     clean, refs, brand = manifest["clean"], manifest["references"], manifest["brand"]
+    docs = manifest.get("documents", [])
     lines = [
         "# Creative workspace",
         "",
@@ -264,10 +327,16 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             f"- `public/brand/`: the resolved brand `{brand.get('name')}` (`profile.json`, fonts, logos)."
         )
     elif brand.get("present"):
-        lines.append(f"- Brand `{brand.get('name')}` was found but is not resolved ({brand.get('status')}). "
-                     "Do not invent an identity; tell the user.")
+        lines.append(
+            f"- Brand files were found but no profile is resolved yet ({brand.get('status')}). Their files are in "
+            "`public/brand/` (logos, fonts, guides): look at them yourself and take colours and typeface only from "
+            "what they show. Do not invent an identity; say in the brief that the profile is unresolved."
+        )
     else:
         lines.append("- No brand was provided: keep identity neutral and say so in the brief.")
+    if docs:
+        lines.append(f"- `docs/`: {len(docs)} script/notes file(s) the user supplied: "
+                     + ", ".join(f"`{d['file']}`" for d in docs) + ". Spoken wording stays as spoken.")
     lines += [
         "",
         "## Order of authority",
@@ -305,6 +374,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
 def build_workspace(
     *, edit_dir: Path, project_root: Path, clean_video: Path, edl: EDL, transcript: Transcript | None,
     request: str, refs: RefsInventory | None = None, brand_source=None, scoped_version: int | None = None,
+    ref_origins: dict | None = None, documents: list[Path] | None = None,
 ) -> dict:
     """Creates or refreshes the workspace and returns the manifest. Model-owned files (src/, brief.md,
     moments.json) are created once and never overwritten."""
@@ -348,7 +418,8 @@ def build_workspace(
             "language": tdoc["language"], "segments": len(tdoc["segments"]),
         }
 
-    ref_entries = _stage_references(refs, ws)
+    ref_entries = _stage_references(refs, ws, ref_origins)
+    doc_entries = _stage_documents(documents, ws)
     brand_info = _stage_brand(brand_source, ws)
 
     (cdir / "request.txt").write_text(request, encoding="utf-8")
@@ -363,6 +434,7 @@ def build_workspace(
         },
         "transcript": transcript_info,
         "references": ref_entries,
+        "documents": doc_entries,
         "brand": brand_info,
         "request_sha": hashlib.sha256(request.encode("utf-8")).hexdigest()[:16],
     }

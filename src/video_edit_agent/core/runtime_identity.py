@@ -8,6 +8,7 @@ repository and the imported package checkout. It only inspects; it never install
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
@@ -16,6 +17,7 @@ from pathlib import Path
 from video_edit_agent import __version__
 from video_edit_agent.bootstrap import shared_runtime
 
+LAUNCHER_ENV = "VIDEOEDIT_LAUNCHER"
 _BUILD_INFO = "_build_info.json"  # written at wheel-build time; a source checkout asks git instead
 
 
@@ -37,6 +39,10 @@ class RuntimeIdentity:
     creative_engine: str = "unknown"
     cwd: str = ""
     cwd_repo_root: str | None = None
+    temp_root: str | None = None
+    temp_root_source: str | None = None
+    temp_free_gb: float | None = None
+    launcher: str | None = None  # the checkout-local launcher that started this process, if any
     mismatch: str | None = None
     notes: list[str] = field(default_factory=list)
 
@@ -164,15 +170,49 @@ def collect_identity(
         why = "; ".join(rep.system_missing + rep.missing) or "unavailable"
         ident.creative_engine = f"hyperframes: unavailable ({why})"
 
+    try:
+        from video_edit_agent.core import temp_root as temp_mod
+
+        tr = temp_mod.resolve_temp_root(config=config, edit_dir=None)
+        ident.temp_root, ident.temp_root_source = str(tr.path), tr.source
+        free = tr.free_bytes()
+        ident.temp_free_gb = None if free is None else round(free / 1024 ** 3, 1)
+    except Exception as exc:  # noqa: BLE001
+        ident.notes.append(f"temp root unresolved: {exc}")
+
+    ident.launcher = os.environ.get(LAUNCHER_ENV) or None
     top = _git(cwd, "rev-parse", "--show-toplevel")
     ident.cwd_repo_root = top
-    if top and checkout is not None and not _same_path(top, checkout):
-        ident.mismatch = (
-            f"The current directory belongs to the repository at {top}, but videoedit is running code imported "
-            f"from {checkout}. You may be testing a different checkout than the one you are in. "
-            f"Reinstall from this checkout (pip install -e .) or run from the matching one."
-        )
+    if top and checkout is not None and not _same_path(top, checkout) and is_videoedit_checkout(Path(top)):
+        ident.mismatch = mismatch_message(top, str(checkout))
     return ident
+
+
+def is_videoedit_checkout(root: Path) -> bool:
+    """True when `root` is a video-edit-agent source checkout (any other repo is just someone's project)."""
+    return (Path(root) / "src" / "video_edit_agent" / "__init__.py").is_file()
+
+
+def launcher_for(root: Path | str) -> str:
+    """The launcher script of a checkout: the explicit way to run THAT checkout's code, no install needed."""
+    name = "videoedit.cmd" if os.name == "nt" else "videoedit"
+    return str(Path(root) / "scripts" / name)
+
+
+def mismatch_message(cwd_repo: str, loaded_checkout: str) -> str:
+    return (
+        f"This directory is the videoedit checkout at {cwd_repo}, but this command is running code from "
+        f"{loaded_checkout}. Run this checkout's own launcher instead: {launcher_for(cwd_repo)} "
+        f"(no install or PYTHONPATH needed). To make the global `videoedit` follow this checkout, run "
+        f"`pip install -e .` here."
+    )
+
+
+def _temp_line(ident: RuntimeIdentity) -> str:
+    if not ident.temp_root:
+        return "unresolved"
+    free = f", {ident.temp_free_gb} GB free" if ident.temp_free_gb is not None else ""
+    return f"{ident.temp_root}  [{ident.temp_root_source}{free}]"
 
 
 def format_report(ident: RuntimeIdentity) -> list[str]:
@@ -189,10 +229,15 @@ def format_report(ident: RuntimeIdentity) -> list[str]:
         ("node", ident.node or "not installed"),
         ("ASR", asr),
         ("creative engine", ident.creative_engine),
+        ("temp root", _temp_line(ident)),
+        ("launcher", ident.launcher or "none (entry point / python -m)"),
         ("cwd", ident.cwd),
     ]
     width = max(len(k) for k, _ in rows)
     return [f"{k.ljust(width)}  {v}" for k, v in rows]
 
 
-__all__ = ["RuntimeIdentity", "collect_identity", "format_report"]
+__all__ = [
+    "LAUNCHER_ENV", "RuntimeIdentity", "collect_identity", "format_report", "is_videoedit_checkout", "launcher_for",
+    "mismatch_message",
+]

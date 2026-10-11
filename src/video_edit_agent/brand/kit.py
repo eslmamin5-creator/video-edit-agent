@@ -61,6 +61,7 @@ class BrandKit:
     folder: Path
     assets: list[KitAsset] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    origin: str = "brand_folder"  # "brand_folder" | "project_root_files" (assets lying loose beside the video)
 
     def of(self, *roles: str) -> list[KitAsset]:
         return [a for a in self.assets if a.role in roles]
@@ -142,6 +143,23 @@ def discover_brand_kit(folder: Path | str) -> BrandKit:
             continue
         try:
             kit.assets.append(KitAsset(role, str(rel), _sha256(path), path.stat().st_size, path))
+        except OSError as exc:
+            kit.warnings.append(f"unreadable brand asset skipped: {rel} ({exc.__class__.__name__})")
+    return kit
+
+
+def kit_from_files(folder: Path | str, files: list[tuple[Path, str]], *, origin: str = "project_root_files") -> BrandKit:
+    """A kit made of explicitly classified loose files (role per file) instead of a whole folder walk. Same
+    inventory, same fingerprint rules, so the profile resolver treats it exactly like a `brand/` folder."""
+    folder = Path(folder)
+    kit = BrandKit(folder=folder, origin=origin)
+    for path, role in sorted(files, key=lambda t: str(t[0]).lower()):
+        try:
+            rel = PurePosixPath(Path(path).relative_to(folder).as_posix())
+        except ValueError:
+            rel = PurePosixPath(Path(path).name)
+        try:
+            kit.assets.append(KitAsset(role, str(rel), _sha256(path), path.stat().st_size, Path(path)))
         except OSError as exc:
             kit.warnings.append(f"unreadable brand asset skipped: {rel} ({exc.__class__.__name__})")
     return kit

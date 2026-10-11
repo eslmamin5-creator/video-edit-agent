@@ -8,11 +8,12 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from video_edit_agent.core import temp_root as temp_mod
 from video_edit_agent.core.project import ProjectPaths
+from video_edit_agent.creative_motion import audio_check, tools, workspace
 from video_edit_agent.creative_motion import frames as frames_mod
 from video_edit_agent.creative_motion import moments as moments_mod
 from video_edit_agent.creative_motion import runtime as runtime_mod
-from video_edit_agent.creative_motion import tools, workspace
 
 app = typer.Typer(help="Direct Remotion creative workspace: clean video + references + brand, your own TSX.")
 console = Console()
@@ -21,6 +22,12 @@ console = Console()
 def _edit_dir(video: Path) -> Path:
     p = Path(video)
     return p if p.is_dir() else ProjectPaths.for_source(p).edit_dir
+
+
+def _temp_root(edit_dir: Path) -> temp_mod.TempRoot:
+    from video_edit_agent.core.config import AppConfig
+
+    return temp_mod.resolve_temp_root(config=AppConfig.load(project_dir=edit_dir.parent), edit_dir=edit_dir)
 
 
 def _need_workspace(video: Path) -> tuple[Path, dict]:
@@ -59,10 +66,11 @@ def prepare_workspace(
 
     paths = ProjectPaths.for_source(video)
     root = find_project_root(video, project)
+    loose = _loose_assets(video, root, paths.edit_dir)
     try:
         bsrc = resolve_brand_source(
             brand or cfg.brand, brand_path=brand_path, project_root=root, state_dir=paths.edit_dir,
-            cache_dir=paths.cache_dir,
+            cache_dir=paths.cache_dir, loose_kit=loose.kit,
         )
     except BrandNotFoundError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -73,11 +81,97 @@ def prepare_workspace(
     if request is None and existing.is_file():
         request = existing.read_text(encoding="utf-8")
     workspace.creative_dir(edit_dir).mkdir(parents=True, exist_ok=True)
+    inventory = discover_refs(root, refs)
+    origins = _merge_loose_references(inventory, loose, edit_dir, explicit=refs is not None)
     return workspace.build_workspace(
         edit_dir=edit_dir, project_root=root, clean_video=result.final_output, edl=result.edl,
-        transcript=result.transcript, request=request or "", refs=discover_refs(root, refs),
-        brand_source=bsrc, scoped_version=result.version,
+        transcript=result.transcript, request=request or "", refs=inventory,
+        brand_source=bsrc, scoped_version=result.version, ref_origins=origins, documents=loose.scripts,
     )
+
+
+class _Loose:
+    """Loose files found beside the video / at the project root, already classified. Local paths only."""
+
+    def __init__(self) -> None:
+        self.references: list[Path] = []
+        self.scripts: list[Path] = []
+        self.kit = None
+
+
+def _loose_assets(video: Path, root: Path, edit_dir: Path) -> _Loose:
+    """Natural discovery for a simple folder: no `refs/` or `brand/` layout required. Top-level files only; the
+    edit/output folders the product itself writes are never read back as references."""
+    from video_edit_agent.advanced.refs import IMAGE_EXTS, discover_root_assets
+    from video_edit_agent.brand import kit as kit_mod
+
+    out = _Loose()
+    folders: list[Path] = []
+    for f in (Path(root), Path(video).parent):
+        try:
+            key = f.resolve()
+        except OSError:
+            continue
+        if key not in [x.resolve() for x in folders] and key != Path(edit_dir).resolve():
+            folders.append(f)
+    files: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+    for f in folders:
+        found = discover_root_assets(f, exclude=[video])
+        for p in found.references:
+            if p.resolve() not in seen:
+                seen.add(p.resolve())
+                out.references.append(p)
+        for p in found.scripts:
+            if p.resolve() not in seen:
+                seen.add(p.resolve())
+                out.scripts.append(p)
+        for p in found.brand_files:
+            if p.resolve() in seen:
+                continue
+            seen.add(p.resolve())
+            ext = p.suffix.lower()
+            if p in found.logos:
+                role = kit_mod.ROLE_LOGO
+            elif p in found.fonts:
+                role = kit_mod.ROLE_FONT
+            elif p in found.palettes and ext in IMAGE_EXTS:
+                role = kit_mod.ROLE_VISUAL
+            else:
+                role = kit_mod.ROLE_GUIDE
+            files.append((p, role))
+    if files:
+        out.kit = kit_mod.kit_from_files(Path(root), files)
+    return out
+
+
+def _merge_loose_references(inventory, loose: _Loose, edit_dir: Path, *, explicit: bool) -> dict:
+    """Adds loose root references to the inventory (de-duplicated, never from the edit folder). Returns
+    `{resolved path: provenance}` so the manifest can say where each reference came from, without paths."""
+    from video_edit_agent.advanced.refs import GIF_EXTS, VIDEO_EXTS
+    from video_edit_agent.advanced.refs import IMAGE_EXTS as REF_IMAGES
+
+    origins: dict[str, str] = {}
+    edit_resolved = Path(edit_dir).resolve()
+    known = {p.resolve() for p in inventory.all_files}
+    for p in inventory.all_files:
+        origins[str(p.resolve())] = "explicit" if explicit else "refs_folder"
+    for p in loose.references:
+        r = p.resolve()
+        if r in known or edit_resolved in r.parents:
+            continue
+        ext = p.suffix.lower()
+        if ext in GIF_EXTS:
+            inventory.gifs.append(p)
+        elif ext in VIDEO_EXTS:
+            inventory.videos.append(p)
+        elif ext in REF_IMAGES:
+            inventory.images.append(p)
+        else:
+            continue
+        known.add(r)
+        origins[str(r)] = "loose_root"
+    return origins
 
 
 def print_handoff(video: Path, manifest: dict) -> None:
@@ -125,6 +219,7 @@ def status(video: Path = typer.Argument(..., exists=True)):
     rt = runtime_mod.detect(ws if ws.is_dir() else None)
     for line in rt.lines():
         console.print(line)
+    console.print(f"temp root {_temp_root(edit_dir).describe()}")
     manifest = workspace.load_manifest(edit_dir)
     if manifest is None:
         console.print("workspace not initialised")
@@ -171,6 +266,7 @@ def render(
     full_quality: bool = typer.Option(False, "--full-quality", help="Full resolution instead of a half-size preview."),
     frames: int = typer.Option(6, "--frames", help="How many frames go on the contact sheet."),
     composition: str = typer.Option("Main", "--composition"),
+    allow_silent: bool = typer.Option(False, "--allow-silent", help="This render is meant to have no audio (one-off)."),
 ):
     """Render the whole video or a range, then extract frames and a contact sheet to look at."""
     edit_dir, manifest = _need_workspace(video)
@@ -185,8 +281,13 @@ def render(
         start, end = float(m["start"]), float(m["end"])
     name = f"moment-{moment}" if moment else (f"range-{start}-{end}" if start is not None else "full")
     out = cdir / "previews" / f"{name}.mp4"
+    temp = _temp_root(edit_dir)
+    console.print(f"Scratch folder: {temp.describe()}")
     try:
-        tools.render(ws, out, start=start, end=end, composition=composition, preview=not full_quality)
+        tools.render(
+            ws, out, start=start, end=end, composition=composition, preview=not full_quality, temp=temp,
+            on_warning=lambda w: console.print(f"[yellow]{w}[/yellow]"),
+        )
     except runtime_mod.StudioUnavailable as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
@@ -204,6 +305,35 @@ def render(
     console.print(f"Contact sheet: {sheet}")
     for t, p in got:
         console.print(f"  {t:6.2f}s  {p}")
+    try:
+        audio = audio_check.check_render_audio(
+            out, ws / "public" / "clean.mp4",
+            allow_silent=allow_silent or audio_check.is_intentionally_silent(cdir),
+        )
+    except (RuntimeError, ValueError) as exc:
+        console.print(f"[red]Could not verify the audio of the render: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    if not audio.ok:
+        for problem in audio.problems:
+            console.print(f"[bold red]AUDIO: {problem}[/bold red]")
+        raise typer.Exit(code=1)
+    if audio.intentionally_silent and not audio.has_audio:
+        console.print("Audio: none (declared intentionally silent).")
+    else:
+        console.print(f"Audio: ok ({audio.audio_duration_s:.1f}s)" if audio.audio_duration_s else "Audio: ok")
+
+
+@app.command("silent")
+def silent(
+    video: Path = typer.Argument(..., exists=True),
+    off: bool = typer.Option(False, "--off", help="Remove the declaration: the render must have audio again."),
+    reason: str = typer.Option("", "--reason", help="Why (kept in edit/creative/intent.json)."),
+):
+    """Declare this composition intentionally silent (no source speech expected in the render)."""
+    edit_dir, _ = _need_workspace(video)
+    cdir = workspace.creative_dir(edit_dir)
+    audio_check.set_intentionally_silent(cdir, not off, reason)
+    console.print("Audio is required again." if off else "Declared intentionally silent: renders will not need audio.")
 
 
 @app.command("frames")
