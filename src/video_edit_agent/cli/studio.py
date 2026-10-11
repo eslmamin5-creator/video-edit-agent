@@ -153,13 +153,21 @@ def _merge_loose_references(inventory, loose: _Loose, edit_dir: Path, *, explici
 
     origins: dict[str, str] = {}
     edit_resolved = Path(edit_dir).resolve()
+    from video_edit_agent.creative_motion.workspace import file_sha
+
     known = {p.resolve() for p in inventory.all_files}
+    # the same picture copied into both `refs/` and the project root is one reference (compare content, not path)
+    contents = {(p.stat().st_size, file_sha(p)) for p in inventory.all_files}
     for p in inventory.all_files:
         origins[str(p.resolve())] = "explicit" if explicit else "refs_folder"
     for p in loose.references:
         r = p.resolve()
         if r in known or edit_resolved in r.parents:
             continue
+        key = (p.stat().st_size, file_sha(p))
+        if key in contents:
+            continue
+        contents.add(key)
         ext = p.suffix.lower()
         if ext in GIF_EXTS:
             inventory.gifs.append(p)

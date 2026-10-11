@@ -423,3 +423,14 @@ def test_instructions_direct_treatment_before_tsx(tmp_path):
     text = workspace._instructions(manifest, "اعمل مونتاج بنفس روح الريفرنسات", tmp_path)
     assert text.index("storyboard") < text.index("Write Remotion TSX")
     assert "before writing substantial tsx" in " ".join(text.lower().split()) and "اعمل مونتاج بنفس روح الريفرنسات" in text
+
+
+def test_identical_reference_in_refs_and_root_is_one_reference(tmp_path):
+    video = _touch(tmp_path / "talk.mp4")
+    _touch(tmp_path / "look.jpg", b"same-bytes")
+    _touch(tmp_path / "refs" / "look.jpg", b"same-bytes")
+    edit = tmp_path / "edit"
+    edit.mkdir()
+    inv = refs_mod.discover_refs(tmp_path)
+    studio_cli._merge_loose_references(inv, studio_cli._loose_assets(video, tmp_path, edit), edit, explicit=False)
+    assert len(inv.images) == 1
