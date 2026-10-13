@@ -32,6 +32,32 @@ metaphors, transitions, how things build, hold and exit, rhythm, and recurring
 motifs. Write the vocabulary down. It is a vocabulary to speak in, not a template
 to fill.
 
+## 2b. Reference-grammar treatment audit (required, short)
+
+Before the treatment, classify every important characteristic you observed in the references, one line each, with
+a reason. Use exactly these three words so the audit can be found: **USE**, **ADAPT**, **DO NOT USE**.
+
+- **USE**: carried over as it is, because it serves this content or the user asked for it.
+- **ADAPT**: the idea is kept but changed (scale, color from the brand, a different meaning), say how.
+- **DO NOT USE**: left out, say why (no meaning in this content, brand conflict, format, user direction).
+
+Cover at least: captions / spoken text on screen; subject scale and crop; typography (weight, size, boxes or no
+boxes); layering and how the subject integrates with type; recurring signature moves; density and restraint;
+motion and transition language. Then run a **contradiction check**: if the references show plain keyword type
+with no box and your treatment uses boxed chips, or the references are calm and yours is busy, either justify the
+difference in one sentence or fix the treatment. A treatment that contradicts the references without a reason is
+not finished.
+
+## 2c. Caption decision (explicit, never implied)
+
+Decide, and write down, one of **INCLUDE**, **EXCLUDE** or **ASK_USER**, with a short reason drawn from the user's
+request, the references, the spoken content and the target format. Record it with `videoedit caption-decision
+set`. Consistent captions across the references are strong evidence for INCLUDE; conflicting or unclear evidence
+is ASK_USER (ask the user, then record their words with `--user-quote`). Do not force captions on every project and
+do not leave the question undecided: creative review cannot reach zero blockers while it is open. INCLUDE means
+`caption build`, chat review of the caption blocks, a transcript that is never edited, and rendering the displayed
+text. EXCLUDE means the reason is recorded and shown in status and review.
+
 ## 3. Creative treatment
 
 State the overall visual idea for this video: how the references' vocabulary and
@@ -119,6 +145,15 @@ substantial TSX. No scores, no quotas; this is reasoning:
 
 If the answers reveal repetition or timidity, change the treatment now.
 
+## 5b. Stronger-idea check, beat by beat
+
+For each designed beat ask: **is this just a label, a chip, a box, a count or a question mark?** If yes, produce
+at least one stronger semantic alternative before you keep it: something that shows the meaning (a relationship,
+a change, a consequence, a transformation) instead of naming it. Simplicity is allowed when it is intentional:
+say that it is. Per beat also decide the subject's scale, whether the subject is natural or integrated with the
+type, whether this is a rest or a reward, and whether a reference's signature move has a real meaning here. No
+quotas, no counts of ideas.
+
 ## 6. Asset preparation
 
 Decide what the treatment needs before building: cutouts (`videoedit studio
@@ -166,3 +201,12 @@ the sequence, not just the frames. Tools only check technical validity
   nothing wraps that you did not intend, and it stays readable at the actual
   output size. The frame you looked at is the authority; no tool scores this.
 - timing lines up with the words in `public/transcript.json`
+
+## Human gates: you stop here
+
+Render, internal QA and READY_FOR_REVIEW are yours. Approval is not. After you present a moment, the full review
+or the final video, **stop and wait for the user's next message**. Never run `moment approve`, `full-review
+allow` or `full-review approve` from your own judgment, never write a note "as the user", never simulate
+"approving honestly", and never invent a user quote. Those commands need `--user-quote` with the user's actual
+words, and a presentation (`moment present` / `full-review present`) of the exact current revision first. A good
+render is not an approval.

@@ -346,6 +346,7 @@ def test_launcher_runs_the_checkout_it_belongs_to():
 
 
 def _recorded_full_review(tmp_path, monkeypatch, *, real_video: bool, seconds: float = 2.0):
+    from tests import human_gate as hg
     from tests.test_pass3_review import SHA, _approve_all, _env
     from video_edit_agent.cli import review_cli
     from video_edit_agent.creative_motion import review as rv
@@ -353,7 +354,7 @@ def _recorded_full_review(tmp_path, monkeypatch, *, real_video: bool, seconds: f
     cdir, ws = _env(tmp_path / "proj" / "edit", preview=True)
     edit_dir = tmp_path / "proj" / "edit"
     _approve_all(cdir, ws)
-    rv.grant_full_review(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     out = cdir / "previews" / "full_review_v001.mp4"
     if real_video:
         _make_video(out, seconds)
@@ -363,6 +364,7 @@ def _recorded_full_review(tmp_path, monkeypatch, *, real_video: bool, seconds: f
         cdir, ws, SHA, version=1, rel_path="previews/full_review_v001.mp4", duration_s=seconds, audio={},
         expected_duration_s=seconds,
     )
+    rv.present_full_review(cdir, ws, SHA)
     monkeypatch.setattr(review_cli, "_ctx", lambda video: (edit_dir, cdir, ws, SHA))
     original = _make_video(tmp_path / "proj" / "talk.mp4", 3)
     return edit_dir, cdir, original, rv
@@ -371,7 +373,7 @@ def _recorded_full_review(tmp_path, monkeypatch, *, real_video: bool, seconds: f
 @requires_ffmpeg
 def test_approving_a_broken_render_is_refused_and_not_recorded(tmp_path, monkeypatch):
     edit_dir, cdir, original, rv = _recorded_full_review(tmp_path, monkeypatch, real_video=False)
-    out = runner.invoke(cli.app, ["full-review", "approve", str(original)])
+    out = runner.invoke(cli.app, ["full-review", "approve", str(original), "--user-quote", "approved, ship it"])
     assert out.exit_code == 1, out.output
     assert rv.full_state(cdir)["final"] is None
     assert not (edit_dir / "final.mp4").exists() and final_export.load_final(edit_dir) is None
@@ -381,7 +383,7 @@ def test_approving_a_broken_render_is_refused_and_not_recorded(tmp_path, monkeyp
 def test_approving_a_good_render_exports_a_clear_final_and_keeps_revisions(tmp_path, monkeypatch):
     edit_dir, cdir, original, rv = _recorded_full_review(tmp_path, monkeypatch, real_video=True)
     before = original.read_bytes()
-    out = runner.invoke(cli.app, ["full-review", "approve", str(original)])
+    out = runner.invoke(cli.app, ["full-review", "approve", str(original), "--user-quote", "approved, ship it"])
     assert out.exit_code == 0, out.output
     assert rv.full_state(cdir)["final"]["version"] == 1
     assert (edit_dir / "final.mp4").is_file()

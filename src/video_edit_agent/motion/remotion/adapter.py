@@ -12,6 +12,7 @@ that would abort the whole pipeline.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -97,6 +98,13 @@ def _stage_brand_fonts(template_dest: Path, brand: Brand | None) -> list[dict]:
     return out
 
 
+def _env() -> dict[str, str]:
+    """A copy of the environment whose npm / browser / model caches are under the product data root."""
+    from video_edit_agent.core import data_root
+
+    return data_root.apply_cache_env(dict(os.environ))
+
+
 def _resolve(cmd: str) -> str:
     """Resolve a Node-toolchain command to its full path.
 
@@ -125,6 +133,7 @@ def _ensure_deps_installed(template_dest: Path, offline: bool = False) -> None:
         text=True,
         timeout=600,
         check=False,
+        env=_env(),
     )
     if result.returncode != 0:
         raise RemotionRenderError(f"npm install failed: {result.stderr[-2000:]}")
@@ -243,6 +252,7 @@ def render(
             text=True,
             timeout=900,
             check=False,
+            env=_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise RemotionRenderError(f"Remotion render timed out: {exc}") from exc
@@ -283,7 +293,8 @@ def render_still(
         f"--props={props_path}", f"--frame={frame}", "--image-format=png",
     ]
     try:
-        result = subprocess.run(cmd, cwd=str(template_dest), capture_output=True, text=True, timeout=300, check=False)
+        result = subprocess.run(cmd, cwd=str(template_dest), capture_output=True, text=True, timeout=300, check=False,
+                                env=_env())
     except subprocess.TimeoutExpired as exc:
         raise RemotionRenderError(f"Remotion still timed out: {exc}") from exc
     finally:

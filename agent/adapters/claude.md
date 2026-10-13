@@ -39,3 +39,7 @@ Set `VEA_CREATIVE_GENERATOR=claude_code` (or run inside Claude Code) to make the
 ## Conversation-first (Pass 4)
 
 See "Conversation-first operation" in `agent/core_instructions.md`: use `videoedit open/status/check/guide`, route intent to scope yourself, never ask the user for flags, ask before model downloads and before any full render.
+
+## Human approval gate (RC recovery)
+
+After presenting moments, the full review or the final video, STOP and wait for the user's next message. Do not run `moment approve`, `full-review allow` or `full-review approve` yourself, do not add user notes, and do not invent quotes; these need `--user-quote` with the user's real words and a prior `present`. Unit tests may call the APIs; real acceptance waits for the real user.

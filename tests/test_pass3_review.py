@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import human_gate as hg
 from video_edit_agent.creative_motion import moments as moments_mod
 from video_edit_agent.creative_motion import review as rv
 
@@ -25,6 +26,7 @@ def _env(tmp_path: Path, n: int = 3, *, preview: bool = True):
     for i in range(n):
         ms.append({"id": f"m{i + 1}", "start": 10.0 * i, "end": 10.0 * i + 4, "concept": f"c{i + 1}", "why": f"w{i + 1}"})
     moments_mod.save(cdir, {"version": 1, "moments": ms})
+    hg.decide_captions(cdir)
     if preview:
         for m in ms:
             _preview(cdir, ws, m["id"])
@@ -47,9 +49,9 @@ def _status(cdir, ws, ref):
 
 def test_approve_reject_reopen_and_note(tmp_path):
     cdir, ws = _env(tmp_path)
-    assert rv.moment_action(cdir, ws, SHA, "m1", "approve").status == rv.APPROVED
+    assert hg.user_approve(cdir, ws, SHA, "m1").status == rv.APPROVED
     assert rv.moment_action(cdir, ws, SHA, "m2", "reject").status == rv.REJECTED
-    v = rv.moment_action(cdir, ws, SHA, "m3", "note", note="text too big")
+    v = rv.moment_action(cdir, ws, SHA, "m3", "note", note="text too big", user_quote=hg.QUOTE)
     assert v.status == rv.NEEDS_REVISION and v.note == "text too big"
     assert rv.moment_action(cdir, ws, SHA, "m3", "reopen").status == rv.PENDING
     assert rv.moment_action(cdir, ws, SHA, "m3", "reopen").note == "text too big"  # reopen keeps the note
@@ -84,25 +86,25 @@ def test_ordinal_follows_time_order_not_file_order(tmp_path):
 def test_approval_needs_a_current_preview(tmp_path):
     cdir, ws = _env(tmp_path, preview=False)
     with pytest.raises(rv.ReviewError):
-        rv.moment_action(cdir, ws, SHA, "m1", "approve")
+        hg.user_approve(cdir, ws, SHA, "m1")
     _preview(cdir, ws, "m1")
     (ws / "src" / "a.tsx").write_text("changed", encoding="utf-8")
     with pytest.raises(rv.ReviewError, match="stale"):
-        rv.moment_action(cdir, ws, SHA, "m1", "approve")
+        hg.user_approve(cdir, ws, SHA, "m1")
 
 
 def test_stale_tsx_clean_video_and_asset_changes_invalidate_approval(tmp_path):
     cdir, ws = _env(tmp_path)
-    rv.moment_action(cdir, ws, SHA, "m1", "approve")
+    hg.user_approve(cdir, ws, SHA, "m1")
     assert _status(cdir, ws, "m1").status == rv.APPROVED
     (ws / "public" / "matte" / "pic.webm").write_bytes(b"matte-v2")  # referenced asset changed
     v = _status(cdir, ws, "m1")
     assert v.status == rv.PENDING and "changed since approval" in v.invalidated
     # the preview was rendered with the old asset: it is stale until it is rendered again
     with pytest.raises(rv.ReviewError):
-        rv.moment_action(cdir, ws, SHA, "m1", "approve")
+        hg.user_approve(cdir, ws, SHA, "m1")
     _preview(cdir, ws, "m1")
-    rv.moment_action(cdir, ws, SHA, "m1", "approve")
+    hg.user_approve(cdir, ws, SHA, "m1")
     assert _status(cdir, ws, "m1").status == rv.APPROVED
     (ws / "src" / "a.tsx").write_text("edited", encoding="utf-8")
     v = _status(cdir, ws, "m1")
@@ -113,7 +115,7 @@ def test_stale_tsx_clean_video_and_asset_changes_invalidate_approval(tmp_path):
 
 def test_unreferenced_asset_does_not_invalidate(tmp_path):
     cdir, ws = _env(tmp_path)
-    rv.moment_action(cdir, ws, SHA, "m1", "approve")
+    hg.user_approve(cdir, ws, SHA, "m1")
     (ws / "public" / "matte" / "other.webm").write_bytes(b"x")
     assert _status(cdir, ws, "m1").status == rv.APPROVED
 
@@ -121,7 +123,7 @@ def test_unreferenced_asset_does_not_invalidate(tmp_path):
 def test_new_preview_increments_revision_and_needs_fresh_review(tmp_path):
     cdir, ws = _env(tmp_path)
     assert _status(cdir, ws, "m1").revision == 1
-    rv.moment_action(cdir, ws, SHA, "m1", "note", note="make it calmer")
+    rv.moment_action(cdir, ws, SHA, "m1", "note", note="make it calmer", user_quote=hg.QUOTE)
     (ws / "src" / "a.tsx").write_text("revised", encoding="utf-8")
     _preview(cdir, ws, "m1")  # the model re-rendered only this moment
     v = _status(cdir, ws, "m1")
@@ -139,7 +141,7 @@ def test_remove_drops_registry_entry_and_records_it(tmp_path):
 def test_review_state_is_separate_from_the_moments_registry(tmp_path):
     cdir, ws = _env(tmp_path)
     before = (cdir / "moments.json").read_bytes()
-    rv.moment_action(cdir, ws, SHA, "m1", "approve")
+    hg.user_approve(cdir, ws, SHA, "m1")
     assert (cdir / "moments.json").read_bytes() == before
     assert (cdir / rv.REVIEW_FILE).is_file()
 
@@ -259,7 +261,7 @@ def test_low_confidence_only_where_known(tmp_path):
 
 def _approve_all(cdir, ws):
     for v in rv.sync(cdir, ws, SHA):
-        rv.moment_action(cdir, ws, SHA, v.id, "approve")
+        hg.user_approve(cdir, ws, SHA, v.id)
 
 
 def test_blocker_calculation_and_gate_refuses_with_blockers(tmp_path):
@@ -267,11 +269,11 @@ def test_blocker_calculation_and_gate_refuses_with_blockers(tmp_path):
     s = rv.summary(cdir, ws, SHA)
     assert len(s.blockers) == 3 and s.counts()[rv.PENDING] == 3
     with pytest.raises(rv.ReviewError, match="blocker"):
-        rv.grant_full_review(cdir, ws, SHA)
+        hg.user_grant(cdir, ws, SHA)
     with pytest.raises(rv.ReviewError):
         rv.require_full_review_permission(cdir, ws, SHA)
-    rv.moment_action(cdir, ws, SHA, "m1", "approve")
-    rv.moment_action(cdir, ws, SHA, "m2", "note", note="x")
+    hg.user_approve(cdir, ws, SHA, "m1")
+    rv.moment_action(cdir, ws, SHA, "m2", "note", note="x", user_quote=hg.QUOTE)
     rv.moment_action(cdir, ws, SHA, "m3", "reject")
     c = rv.summary(cdir, ws, SHA).counts()
     assert (c[rv.APPROVED], c[rv.NEEDS_REVISION], c[rv.REJECTED]) == (1, 1, 1)
@@ -289,7 +291,7 @@ def test_full_review_needs_explicit_permission_that_later_changes_void(tmp_path)
     assert not rv.summary(cdir, ws, SHA).blockers
     with pytest.raises(rv.ReviewError, match="permission"):
         rv.require_full_review_permission(cdir, ws, SHA)  # blockers 0 is not consent
-    rv.grant_full_review(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     rv.require_full_review_permission(cdir, ws, SHA)  # now allowed
     rv.moment_action(cdir, ws, SHA, "m2", "reopen")  # the review state moved on
     with pytest.raises(rv.ReviewError):
@@ -300,7 +302,7 @@ def test_full_review_versions_are_revisioned_and_never_overwrite(tmp_path):
     cdir, ws = _env(tmp_path)
     _approve_all(cdir, ws)
     prev = cdir / "previews"
-    rv.grant_full_review(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     assert rv.next_full_version(cdir) == 1
     (prev / "full_review_v001.mp4").write_bytes(b"one")
     rec = rv.record_full_review(
@@ -320,22 +322,22 @@ def test_moment_approval_is_not_whole_video_approval(tmp_path):
     _approve_all(cdir, ws)
     assert rv.full_state(cdir)["final"] is None
     with pytest.raises(rv.ReviewError):
-        rv.approve_full_review(cdir, ws, SHA)
-    rv.grant_full_review(cdir, ws, SHA)
+        hg.user_full_approve(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     (cdir / "previews" / "full_review_v001.mp4").write_bytes(b"one")
     rv.record_full_review(
         cdir, ws, SHA, version=1, rel_path="previews/full_review_v001.mp4", duration_s=1, audio={},
         expected_duration_s=1,
     )
     assert rv.full_state(cdir)["final"] is None
-    assert rv.approve_full_review(cdir, ws, SHA)["approved"] is True
+    assert hg.user_full_approve(cdir, ws, SHA)["approved"] is True
     assert rv.full_state(cdir)["final"]["version"] == 1
 
 
 def test_whole_video_approval_refuses_when_sources_moved_on(tmp_path):
     cdir, ws = _env(tmp_path)
     _approve_all(cdir, ws)
-    rv.grant_full_review(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     (cdir / "previews" / "full_review_v001.mp4").write_bytes(b"one")
     rv.record_full_review(
         cdir, ws, SHA, version=1, rel_path="previews/full_review_v001.mp4", duration_s=1, audio={},
@@ -343,7 +345,7 @@ def test_whole_video_approval_refuses_when_sources_moved_on(tmp_path):
     )
     (ws / "src" / "a.tsx").write_text("after the review", encoding="utf-8")
     with pytest.raises(rv.ReviewError, match="sources changed"):
-        rv.approve_full_review(cdir, ws, SHA)
+        hg.user_full_approve(cdir, ws, SHA)
 
 
 # ---- CLI wiring and boundaries ---------------------------------------------------------------------------------

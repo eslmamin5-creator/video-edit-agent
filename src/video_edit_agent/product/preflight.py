@@ -148,7 +148,9 @@ def fetch_asr_model(model: str) -> str:
     except ImportError as exc:
         raise RuntimeError("faster-whisper is not installed (pip install video-edit-agent[local])") from exc
     name = fw.DEFAULT_MODEL if model in ("", "auto") else model
-    return str(download_model(name))
+    from video_edit_agent.core import data_root
+
+    return str(download_model(name, cache_dir=str(data_root.whisper_root())))
 
 
 __all__ = [

@@ -252,7 +252,9 @@ and the product-owned guidance in `src/video_edit_agent/creative_motion/guidance
 
 You (the model) read `workspace/INSTRUCTIONS.md`, write `edit/creative/brief.md`, then write
 TSX in `workspace/src/` directly. Tools: `videoedit studio render|frames|matte|lint|moments|status`.
-Render only after the runtime is ready; `studio install --approve` is the only networked step.
+Render only after the runtime is ready; `studio install --approve` is the only networked step, and it
+installs Remotion ONCE per toolchain version under the shared data root (`videoedit data-root
+show|set|audit`), linked into each project; npm / model / browser caches live under that root too.
 Check rendered frames yourself and revise. User direction outranks inferred choices; never
 translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
 pipeline; the two are never mixed.
@@ -270,8 +272,8 @@ stills are only orientation. Show the stills, say what the moment does in plain 
 
 | User says | You do |
 |---|---|
-| "الأول ممتاز" | `moment approve <video> 1` |
-| "التاني النص كبير قوي" | `moment note <video> 2 "<their words>"`, edit that moment's TSX, `studio render --moment <id>`, present the new stills, wait |
+| "الأول ممتاز" | `moment present <video> 1` if not yet presented, then `moment approve <video> 1 --user-quote "<their exact words>"` |
+| "التاني النص كبير قوي" | `moment note <video> 2 "<their words>" --user-quote "<their exact words>"`, edit that moment's TSX, `studio render --moment <id>`, present the new stills, wait |
 | "شيل المشهد عند 00:40" | `moment remove <video> 00:40`, remove its TSX |
 | "مش عاجبني آخر مشهد" | `moment reject <video> last`, or `note` if they want it changed |
 | "غير الكابشن عند 00:23 إلى ..." | `caption revise <video> 00:23 "<exact text>"` |
@@ -300,6 +302,20 @@ Rules:
   all of `src/`.
 - `moment remove` takes a moment out of the plan for good: it no longer blocks anything. A **rejected** moment
   still in the plan stays a blocker until it is revised, reopened or removed.
+- **Human gates (hard).** Approval is the USER's act, enforced in state: `moment approve`, `full-review allow` and
+  `full-review approve` are refused without `--user-quote` (their actual words) and, for approvals, without a
+  presentation receipt (`moment present` / `full-review present`) for the exact current revision. Flow: render ->
+  internal QA -> READY_FOR_REVIEW (does not count toward blockers=0) -> PRESENT -> **stop and wait for the user's
+  message** -> their explicit words -> USER_APPROVED. A source change makes the receipt and the approval stale.
+  Never simulate "approving honestly", never write notes "as the user", never invent a quote, and never treat a
+  good render as approval. A note without `--user-quote` is recorded as your own note, not feedback. (A CLI cannot
+  prove who typed; the guarantee is auditable, enforceable state, and the quote is the record.)
+- **Caption decision first.** Record INCLUDE / EXCLUDE / ASK_USER with a short reason via `caption-decision set`
+  (`caption-decision recommend` gives a starting input from reference evidence). Undecided or unanswered
+  ASK_USER blocks creative review from reaching zero blockers; INCLUDE needs built caption blocks.
+- **Treatment discipline.** The brief carries a reference-grammar audit (USE / ADAPT / DO NOT USE with reasons,
+  plus a contradiction check) and a stronger-idea check per beat (label/chip/box/count/question mark? find a
+  stronger semantic idea, or say the simplicity is intentional). See `guidance/03_brief_and_qa.md`.
 - Moment approval is **not** whole-video approval. Nothing is "final" until the user explicitly approves the
   full review render.
 
@@ -308,7 +324,9 @@ previews. When BLOCKERS is 0, **report and ask** ("كل المشاهد معتم�
 after the user clearly says yes: `full-review allow <video>` then `full-review render <video>`; both refuse
 while blockers remain, and a change after permission voids it. Each render is a new
 `full_review_vNNN.mp4` (with its sources archived); earlier versions are never overwritten. Present it, and
-only on the user's explicit whole-video approval run `full-review approve <video>`.
+run `full-review present <video>`, **stop**, and only on the user's explicit whole-video approval run
+`full-review approve <video> --user-quote "<their exact words>"`. `full-review allow` likewise takes
+`--user-quote` (their yes to the full render).
 
 ## Conversation-first operation (Pass 4)
 

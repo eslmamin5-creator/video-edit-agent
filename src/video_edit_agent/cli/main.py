@@ -24,8 +24,8 @@ from video_edit_agent.bootstrap.setup import capability_matrix_for_project
 from video_edit_agent.brand.loader import BrandNotFoundError, init_brand, load_brand
 from video_edit_agent.brand.validator import validate_brand
 from video_edit_agent.cli import config as config_cli
+from video_edit_agent.cli import data_root_cli, review_cli
 from video_edit_agent.cli import product as product_cli
-from video_edit_agent.cli import review_cli
 from video_edit_agent.cli import setup as setup_cli
 from video_edit_agent.cli import studio as studio_cli
 from video_edit_agent.cli.doctor import print_doctor_report
@@ -39,8 +39,10 @@ app = typer.Typer(help="videoedit — Arabic-first, model-agnostic AI video edit
 app.add_typer(config_cli.app, name="config")
 app.add_typer(setup_cli.app, name="setup")
 app.add_typer(studio_cli.app, name="studio")
+app.add_typer(data_root_cli.app, name="data-root")
 app.add_typer(review_cli.review_app, name="review")
 app.add_typer(review_cli.caption_app, name="caption")
+app.add_typer(review_cli.caption_decision_app, name="caption-decision")
 app.add_typer(review_cli.moment_app, name="moment")
 app.add_typer(review_cli.full_app, name="full-review")
 

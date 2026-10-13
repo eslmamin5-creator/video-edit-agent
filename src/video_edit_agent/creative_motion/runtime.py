@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,7 +46,7 @@ class StudioRuntime:
         rows = [
             ("node", self.node or "NOT FOUND"),
             ("npm", self.npm or "NOT FOUND"),
-            ("remotion", "installed in workspace" if self.remotion_cli else "not installed in workspace"),
+            ("remotion", "installed" if self.remotion_cli else "not installed"),
             ("browser", f"{self.browser_source}" if self.browser else "NOT FOUND"),
             ("ffmpeg", "found" if self.ffmpeg else "NOT FOUND"),
         ]
@@ -128,22 +127,23 @@ def require_ready(workspace: Path) -> StudioRuntime:
     return rt
 
 
-def install_dependencies(workspace: Path, *, approved: bool, timeout: float = 1800) -> None:
-    """`npm install` in the workspace. Large and networked, so it only runs when the user approved it."""
-    if not approved:
-        raise StudioUnavailable(
-            "Installing Remotion downloads a large set of npm packages from the internet. "
-            "Re-run with --approve once you agree."
-        )
-    npm = shutil.which("npm") or shutil.which("npm.cmd")
-    if npm is None:
-        raise StudioUnavailable("npm was not found; install Node.js first.")
-    proc = subprocess.run(
-        [npm, "install", "--no-audit", "--no-fund"], cwd=str(workspace), capture_output=True, text=True,
-        timeout=timeout, check=False,
-    )
-    if proc.returncode != 0:
-        raise StudioUnavailable(f"npm install failed:\n{(proc.stderr or proc.stdout)[-1500:]}")
+def install_dependencies(workspace: Path, *, approved: bool, timeout: float = 1800) -> str:
+    """Makes Remotion available to the workspace. Large and networked, so it only runs when the user approved it.
+
+    The packages are installed ONCE per toolchain version under the product data root and linked into the
+    workspace (see `shared_remotion`); a workspace that already holds its own real node_modules keeps using it.
+    Returns "shared" or "local"."""
+    from video_edit_agent.creative_motion import shared_remotion as shared
+
+    workspace = Path(workspace)
+    if shared.link_kind(workspace) == "local" and _remotion_cli(workspace) is not None:
+        return "local"
+    tc = shared.toolchain_for(workspace)
+    try:
+        shared.install(tc, approved=approved, timeout=timeout)
+        return shared.link_workspace(workspace, tc)
+    except shared.SharedRuntimeError as exc:
+        raise StudioUnavailable(str(exc)) from exc
 
 
 __all__ = [

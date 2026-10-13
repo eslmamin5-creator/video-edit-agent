@@ -229,6 +229,11 @@ def status(video: Path = typer.Argument(..., exists=True)):
     for line in rt.lines():
         console.print(line)
     console.print(f"temp root {_temp_root(edit_dir).describe()}")
+    if ws.is_dir():
+        from video_edit_agent.creative_motion import shared_remotion
+
+        info = shared_remotion.describe(ws)
+        console.print(f"runtime   {info['kind']} (toolchain {info['toolchain']}, shared installed: {info['shared_installed']})")
     manifest = workspace.load_manifest(edit_dir)
     if manifest is None:
         console.print("workspace not initialised")
@@ -246,11 +251,14 @@ def install(
     """Install the workspace's Remotion dependencies (large download; only with --approve)."""
     edit_dir, _ = _need_workspace(video)
     try:
-        runtime_mod.install_dependencies(workspace.workspace_dir(edit_dir), approved=approve)
+        kind = runtime_mod.install_dependencies(workspace.workspace_dir(edit_dir), approved=approve)
     except runtime_mod.StudioUnavailable as exc:
         console.print(f"[yellow]{exc}[/yellow]")
         raise typer.Exit(code=1) from exc
-    console.print("Installed.")
+    from video_edit_agent.creative_motion import shared_remotion
+
+    info = shared_remotion.record(workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir))
+    console.print(f"Ready ({kind} runtime, toolchain {info['toolchain']}).")
 
 
 def _current_hash(edit_dir: Path, manifest: dict, moment: dict) -> str:

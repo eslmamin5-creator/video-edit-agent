@@ -7,7 +7,11 @@ The model talks to the user; this module only stores state and answers thin, det
     video or a referenced asset changed),
   - caption blocks (only when captions are active) with a DISPLAY override layer: the verbatim transcript is never
     written to,
-  - the blocker count and the explicit full-review permission gate, plus revisioned `full_review_vNNN.mp4` records.
+  - the blocker count and the explicit full-review permission gate, plus revisioned `full_review_vNNN.mp4` records,
+  - HUMAN PROVENANCE: an approval (moment, full-review permission, whole video) is only recorded together with the
+    user's own words and only after the item was PRESENTED to the user for the current revision. Internal QA
+    (a valid render, passing checks) makes a moment READY_FOR_REVIEW, never approved,
+  - the persisted caption decision (INCLUDE / EXCLUDE / ASK_USER) that a creative review needs before it can finish.
 
 Nothing here interprets natural language and nothing describes how a moment looks: what a moment looks like is
 the TSX. `review.json` sits beside `moments.json` (which the model owns) so neither overwrites the other.
@@ -27,6 +31,14 @@ from video_edit_agent.creative_motion import moments as moments_mod
 
 PENDING, APPROVED, NEEDS_REVISION, REJECTED = "PENDING", "APPROVED", "NEEDS_REVISION", "REJECTED"
 STATUSES = (PENDING, APPROVED, NEEDS_REVISION, REJECTED)
+
+# Review stage of a moment (derived). Only USER_APPROVED counts towards "zero blockers".
+NEEDS_PREVIEW, READY_FOR_REVIEW, PRESENTED_FOR_REVIEW, USER_APPROVED = (
+    "NEEDS_PREVIEW", "READY_FOR_REVIEW", "PRESENTED_FOR_REVIEW", "USER_APPROVED")
+
+CAPTION_DECISION_FILE = "caption_decision.json"
+INCLUDE, EXCLUDE, ASK_USER = "INCLUDE", "EXCLUDE", "ASK_USER"
+CAPTION_DECISIONS = (INCLUDE, EXCLUDE, ASK_USER)
 
 REVIEW_FILE = "review.json"
 CAPTION_BLOCKS_FILE = "caption_blocks.json"
@@ -146,10 +158,23 @@ class MomentView:
     preview: str | None
     screenshots: list[str] = field(default_factory=list)
     invalidated: str | None = None
+    presented: bool = False  # a presentation receipt exists for exactly this revision / hash
+    approval: dict | None = None  # {actor, quote, at, hash, revision, presented_at}: only a user approval is here
+    agent_note: str = ""  # the model's own remark: never user feedback, never changes a status
 
     @property
     def has_preview(self) -> bool:
         return bool(self.preview)
+
+    @property
+    def stage(self) -> str:
+        if self.status == APPROVED:
+            return USER_APPROVED
+        if self.status in (NEEDS_REVISION, REJECTED):
+            return self.status
+        if not self.has_preview or self.stale:
+            return NEEDS_PREVIEW
+        return PRESENTED_FOR_REVIEW if self.presented else READY_FOR_REVIEW
 
 
 def _ordered(data: dict) -> list[dict]:
@@ -198,8 +223,11 @@ def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView
         live.add(mid)
         rec = state["moments"].setdefault(
             mid, {"status": PENDING, "note": "", "revision": 0, "last_hash": None, "approved_hash": None,
-                  "approved_assets": None, "invalidated": None},
+                  "approved_assets": None, "invalidated": None,
+                  "presented": None, "approval": None, "agent_note": ""},
         )
+        for k, v0 in (("presented", None), ("approval", None), ("agent_note", "")):
+            rec.setdefault(k, v0)
         cur = moment_hash(cdir, workspace, clean_sha, m, data=data, edits=edits, index=index)
         # Records written before dependency scoping carry a whole-src hash. Adopt them only when they were still
         # current under the old rule: the move to the scoped hash must not invent or erase a review decision.
@@ -221,17 +249,30 @@ def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView
             rec["revision"] = rec["revision"] + 1 if rec["last_hash"] else max(1, rec["revision"])
             if rec["last_hash"] and rec["status"] in (APPROVED, NEEDS_REVISION):
                 rec["status"], rec["approved_hash"], rec["approved_assets"] = PENDING, None, None
+                rec["approval"] = None
                 rec["invalidated"] = "a new preview was rendered since the last review: it needs a fresh look"
             rec["last_hash"] = shown
         if rec["status"] == APPROVED and rec["approved_hash"] != cur:
             rec["status"], rec["approved_hash"], rec["approved_assets"] = PENDING, None, None
+            rec["approval"] = None
             rec["invalidated"] = "this moment's sources (TSX, clean video, assets or captions in its range) changed since approval"
+        if rec["status"] == APPROVED and not (rec.get("approval") or {}).get("quote"):
+            # An approval with no recorded user action is not an approval (written before provenance existed, or
+            # by something that was not the user): it never counts again until the user confirms.
+            rec["status"], rec["approved_hash"], rec["approved_assets"] = PENDING, None, None
+            rec["approval"] = None
+            rec["invalidated"] = "this approval has no recorded user action: show it to the user and ask again"
+        pres = rec.get("presented")
+        if pres and pres.get("hash") != cur:
+            rec["presented"] = None  # the presentation receipt belonged to a revision that no longer exists
         stale = moments_mod.is_stale(m, cur)
         views.append(MomentView(
             ordinal=n, id=mid, start=float(m.get("start", 0) or 0), end=float(m.get("end", 0) or 0),
             concept=str(m.get("concept", "")), why=str(m.get("why", "")), status=rec["status"], stale=stale,
             note=rec.get("note", ""), revision=rec["revision"], preview=m.get("preview"),
             screenshots=list(m.get("screenshots") or []), invalidated=rec.get("invalidated"),
+            presented=bool(rec.get("presented")), approval=rec.get("approval"),
+            agent_note=rec.get("agent_note", ""),
         ))
     for gone in [k for k in state["moments"] if k not in live]:
         del state["moments"][gone]
@@ -282,30 +323,73 @@ def _hash_for(workspace: Path, clean_sha: str, creative_dir: Path, moment_id: st
     return moment_hash(creative_dir, workspace, clean_sha, m)
 
 
+def _need_quote(quote: str | None, what: str) -> str:
+    q = (quote or "").strip()
+    if not q:
+        raise ReviewError(
+            f"{what} needs the user's own words (--user-quote): a human decision, in a message the user sent after "
+            "the item was shown to them. The agent cannot approve its own work."
+        )
+    return q
+
+
 def moment_action(
     creative_dir: Path, workspace: Path, clean_sha: str, ref: str, action: str, *, note: str | None = None,
-    keep_status: bool = False,
+    keep_status: bool = False, user_quote: str | None = None,
 ) -> MomentView:
-    """approve | reject | reopen | note | remove. Returns the (updated) view; for `remove` the view as it was."""
+    """present | approve | reject | reopen | note | remove. Returns the (updated) view; for `remove` the view as it
+    was.
+
+    `present` records a presentation receipt (the moment, as it is now, was put in front of the user). `approve`
+    needs that receipt for the current hash AND the user's quote, and stores both as the approval's provenance.
+    A `note` carries user feedback only together with `user_quote`; without it the note is the agent's own remark
+    and changes nothing."""
     cdir = Path(creative_dir)
     view = resolve_moment(sync(cdir, workspace, clean_sha), ref)
     state = _state(cdir)
     rec = state["moments"][view.id]
-    if action == "approve":
+    if action == "present":
         if not view.has_preview:
             raise ReviewError(f"Moment {view.id} has no preview yet: render it first.")
         if view.stale:
             raise ReviewError(f"The preview of moment {view.id} is stale (sources changed): render it again first.")
-        rec["approved_hash"], rec["approved_assets"] = _hash_for(workspace, clean_sha, cdir, view.id), None
+        cur = _hash_for(workspace, clean_sha, cdir, view.id)
+        rec["presented"] = {"at": _now(), "hash": cur, "revision": rec["revision"]}
+    elif action == "approve":
+        quote = _need_quote(user_quote, f"Approving moment {view.id}")
+        if not view.has_preview:
+            raise ReviewError(f"Moment {view.id} has no preview yet: render it first.")
+        if view.stale:
+            raise ReviewError(f"The preview of moment {view.id} is stale (sources changed): render it again first.")
+        cur = _hash_for(workspace, clean_sha, cdir, view.id)
+        pres = rec.get("presented")
+        if not pres or pres.get("hash") != cur:
+            raise ReviewError(
+                f"Moment {view.id} was not presented to the user for this revision: present it, stop, and wait "
+                "for the user's answer before recording an approval."
+            )
+        rec["approved_hash"], rec["approved_assets"] = cur, None
+        rec["approval"] = {"actor": "user", "quote": quote, "at": _now(), "hash": cur,
+                           "revision": rec["revision"], "presented_at": pres.get("at")}
         rec["status"], rec["invalidated"] = APPROVED, None
     elif action == "reject":
         rec["status"], rec["approved_hash"], rec["approved_assets"] = REJECTED, None, None
+        rec["approval"] = None
+        if (user_quote or "").strip():
+            rec["feedback"] = {"actor": "user", "quote": user_quote.strip(), "at": _now()}
     elif action == "reopen":
         rec["status"], rec["approved_hash"], rec["approved_assets"], rec["invalidated"] = PENDING, None, None, None
+        rec["approval"] = None
     elif action == "note":
-        rec["note"] = (note or "").strip()
-        if not keep_status and rec["note"] and rec["status"] != REJECTED:
-            rec["status"], rec["approved_hash"], rec["approved_assets"] = NEEDS_REVISION, None, None
+        text = (note or "").strip()
+        if (user_quote or "").strip():
+            rec["note"] = text
+            rec["feedback"] = {"actor": "user", "quote": user_quote.strip(), "at": _now()}
+            if not keep_status and rec["note"] and rec["status"] != REJECTED:
+                rec["status"], rec["approved_hash"], rec["approved_assets"] = NEEDS_REVISION, None, None
+                rec["approval"] = None
+        else:
+            rec["agent_note"] = text  # the model's remark: it is not the user's feedback and changes no status
     elif action == "remove":
         state["removed"].append({"id": view.id, "start": view.start, "end": view.end, "concept": view.concept,
                                  "at": _now()})
@@ -534,6 +618,73 @@ def displayed_captions(creative_dir: Path) -> list[dict]:
     return [{"id": v.id, "start": v.start, "end": v.end, "text": v.displayed} for v in caption_views(creative_dir)]
 
 
+# ---- the caption decision (creative edits) ------------------------------------------------------------------
+
+
+def caption_decision(creative_dir: Path) -> dict | None:
+    """The persisted decision, or None while undecided. A project whose caption blocks already exist (made before
+    the decision was recorded) counts as an implicit INCLUDE so nothing silently regresses."""
+    cdir = Path(creative_dir)
+    d = _read(cdir / CAPTION_DECISION_FILE, None)
+    if isinstance(d, dict) and d.get("decision") in CAPTION_DECISIONS:
+        return d
+    if captions_active(cdir):
+        return {"decision": INCLUDE, "reason": "caption blocks already exist", "implicit": True, "evidence": [],
+                "decided_by": "agent"}
+    return None
+
+
+def set_caption_decision(
+    creative_dir: Path, decision: str, reason: str, *, evidence: list[str] | None = None,
+    user_quote: str | None = None,
+) -> dict:
+    """Records INCLUDE / EXCLUDE / ASK_USER with a short reason and the evidence it rests on (user request,
+    references, spoken content, target format). ASK_USER can only be resolved by the user's own answer."""
+    cdir = Path(creative_dir)
+    dec = str(decision).strip().upper().replace("-", "_")
+    if dec not in CAPTION_DECISIONS:
+        raise ReviewError(f"The caption decision must be one of {', '.join(CAPTION_DECISIONS)}.")
+    why = (reason or "").strip()
+    if not why:
+        raise ReviewError("A caption decision needs a short reason.")
+    prev = _read(cdir / CAPTION_DECISION_FILE, None)
+    if isinstance(prev, dict) and prev.get("decision") == ASK_USER and dec != ASK_USER and not (user_quote or "").strip():
+        raise ReviewError("The caption question is waiting for the user: record their answer with --user-quote.")
+    rec = {"decision": dec, "reason": why, "evidence": [str(e) for e in (evidence or [])], "at": _now(),
+           "decided_by": "user" if (user_quote or "").strip() else "agent"}
+    if (user_quote or "").strip():
+        rec["quote"] = user_quote.strip()
+    _write(cdir / CAPTION_DECISION_FILE, rec)
+    return rec
+
+
+def recommend_caption_decision(
+    *, user_request: str | None = None, references_total: int = 0, references_with_captions: int = 0,
+    has_spoken_content: bool = True, target_format: str = "",
+) -> dict:
+    """A deterministic starting point for the decision, NOT the decision. `user_request` is "yes" / "no" / None
+    (what the user asked for explicitly). Consistent captions in every reference are strong evidence to INCLUDE;
+    conflicting or thin evidence is ASK_USER; nothing spoken means there is nothing to caption."""
+    ur = (user_request or "").strip().lower()
+    if ur in ("no", "none", "exclude", "false"):
+        return {"decision": EXCLUDE, "reason": "the user asked for no captions", "strength": "explicit"}
+    if ur in ("yes", "include", "true"):
+        return {"decision": INCLUDE, "reason": "the user asked for captions", "strength": "explicit"}
+    if not has_spoken_content:
+        return {"decision": EXCLUDE, "reason": "there is no spoken content to caption", "strength": "strong"}
+    if references_total > 0:
+        if references_with_captions == references_total:
+            return {"decision": INCLUDE, "strength": "strong",
+                    "reason": f"all {references_total} reference video(s) caption their speech"}
+        if references_with_captions == 0:
+            return {"decision": EXCLUDE, "strength": "moderate",
+                    "reason": f"none of the {references_total} reference video(s) show captions"}
+        return {"decision": ASK_USER, "strength": "conflicting",
+                "reason": f"{references_with_captions} of {references_total} references caption: conflicting"}
+    return {"decision": ASK_USER, "strength": "none",
+            "reason": f"no reference evidence and no request; spoken content in a {target_format or 'this'} format"}
+
+
 # ---- summary, blockers and the full-review gate --------------------------------------------------------------
 
 
@@ -542,6 +693,7 @@ class Summary:
     moments: list[MomentView]
     captions: list[CaptionView] | None
     blockers: list[str]
+    caption_decision: dict | None = None
 
     def counts(self) -> dict:
         c = {s: 0 for s in STATUSES}
@@ -568,12 +720,19 @@ def summary(creative_dir: Path, workspace: Path, clean_sha: str) -> Summary:
             blockers.append(f"moment {v.id}: preview is stale")
     if not views:
         blockers.append("no creative moments are registered")
+    cdec = caption_decision(creative_dir)
+    if cdec is None:
+        blockers.append("caption decision not made: choose INCLUDE, EXCLUDE or ASK_USER (with a reason)")
+    elif cdec["decision"] == ASK_USER:
+        blockers.append("caption decision is waiting for the user's answer")
+    elif cdec["decision"] == INCLUDE and caps is None:
+        blockers.append("captions are decided INCLUDE but the caption blocks are not built yet")
     for c in caps or []:
         if c.status != APPROVED and c.low_confidence:
             blockers.append(f"caption {c.id} ({fmt_time(c.start)}): low confidence, not yet reviewed")
         if c.override_stale:
             blockers.append(f"caption {c.id}: the displayed edit no longer matches its source text")
-    return Summary(views, caps, blockers)
+    return Summary(views, caps, blockers, cdec)
 
 
 def _fingerprint(s: Summary, clean_sha: str) -> str:
@@ -586,16 +745,31 @@ def _fingerprint(s: Summary, clean_sha: str) -> str:
 
 
 def full_state(creative_dir: Path) -> dict:
-    return _state(creative_dir)["full"]
+    """The full-review state. A permission, an approval or a final without a recorded USER action (written before
+    provenance existed, or by something that was not the user) is reported as absent."""
+    full = _state(creative_dir)["full"]
+    perm = full.get("permission")
+    if perm and not perm.get("quote"):
+        full["permission"] = None
+    for v in full.get("versions", []):
+        if v.get("approved") and not (v.get("approval") or {}).get("quote"):
+            v["approved"] = False
+    fin = full.get("final")
+    if fin and not fin.get("quote"):
+        full["final"] = None
+    return full
 
 
-def grant_full_review(creative_dir: Path, workspace: Path, clean_sha: str) -> dict:
-    """Records the user's explicit permission to spend a full render. Refused while blockers remain."""
+def grant_full_review(creative_dir: Path, workspace: Path, clean_sha: str, *, user_quote: str | None = None) -> dict:
+    """Records the user's explicit permission to spend a full render. Refused while blockers remain, and refused
+    without the user's own words: the permission is a human decision, not an agent step."""
+    quote = _need_quote(user_quote, "The full-review permission")
     s = summary(creative_dir, workspace, clean_sha)
     if s.blockers:
         raise ReviewError(f"{len(s.blockers)} blocker(s) remain; a full review render is not available yet.")
     st = _state(creative_dir)
-    st["full"]["permission"] = {"granted_at": _now(), "fingerprint": _fingerprint(s, clean_sha)}
+    st["full"]["permission"] = {"granted_at": _now(), "fingerprint": _fingerprint(s, clean_sha),
+                                "actor": "user", "quote": quote}
     _save(creative_dir, st)
     return st["full"]["permission"]
 
@@ -656,9 +830,32 @@ def record_full_review(
     return rec
 
 
-def approve_full_review(creative_dir: Path, workspace: Path, clean_sha: str, version: int | None = None) -> dict:
-    """Whole-video approval, separate from moment approvals. Only the latest, still-current version qualifies."""
+def present_full_review(creative_dir: Path, workspace: Path, clean_sha: str, version: int | None = None) -> dict:
+    """Records that the full review render was put in front of the user (a presentation receipt for exactly the
+    sources it was rendered from). Whole-video approval needs it."""
     cdir = Path(creative_dir)
+    st = _state(cdir)
+    versions = st["full"]["versions"]
+    if not versions:
+        raise ReviewError("There is no full review render to present yet.")
+    rec = versions[-1] if version is None else next((v for v in versions if int(v["version"]) == int(version)), None)
+    if rec is None or rec is not versions[-1]:
+        raise ReviewError("Only the latest full review render can be presented.")
+    if rec["source_hash"] != moments_mod.source_hash(workspace, clean_sha):
+        raise ReviewError("The sources changed after this full review was rendered: render it again first.")
+    rec["presented"] = {"at": _now(), "source_hash": rec["source_hash"]}
+    _save(cdir, st)
+    return rec
+
+
+def approve_full_review(
+    creative_dir: Path, workspace: Path, clean_sha: str, version: int | None = None, *,
+    user_quote: str | None = None,
+) -> dict:
+    """Whole-video approval, separate from moment approvals. Only the latest, still-current, PRESENTED version
+    qualifies, and only together with the user's own words."""
+    cdir = Path(creative_dir)
+    quote = _need_quote(user_quote, "Approving the whole video")
     st = _state(cdir)
     versions = st["full"]["versions"]
     if not versions:
@@ -670,18 +867,33 @@ def approve_full_review(creative_dir: Path, workspace: Path, clean_sha: str, ver
         raise ReviewError(f"Version {version} is superseded; review the latest (v{int(versions[-1]['version']):03d}).")
     if rec["source_hash"] != moments_mod.source_hash(workspace, clean_sha):
         raise ReviewError("The sources changed after this full review was rendered: it is no longer what would ship.")
+    pres = rec.get("presented")
+    if not pres or pres.get("source_hash") != rec["source_hash"]:
+        raise ReviewError(
+            "This full review was not presented to the user: present it, stop, and wait for their answer first."
+        )
     rec["approved"] = True
-    st["full"]["final"] = {"version": rec["version"], "file": rec["file"], "approved_at": _now()}
+    rec["approval"] = {"actor": "user", "quote": quote, "at": _now(), "presented_at": pres.get("at")}
+    st["full"]["final"] = {"version": rec["version"], "file": rec["file"], "approved_at": _now(),
+                           "actor": "user", "quote": quote}
     _save(cdir, st)
     return rec
 
 
 __all__ = [
     "APPROVED",
+    "ASK_USER",
+    "CAPTION_DECISIONS",
+    "EXCLUDE",
+    "INCLUDE",
+    "NEEDS_PREVIEW",
     "NEEDS_REVISION",
     "PENDING",
+    "PRESENTED_FOR_REVIEW",
+    "READY_FOR_REVIEW",
     "REJECTED",
     "STATUSES",
+    "USER_APPROVED",
     "CaptionView",
     "MomentView",
     "ReviewError",
@@ -690,6 +902,7 @@ __all__ = [
     "assets_hash",
     "build_caption_blocks",
     "caption_action",
+    "caption_decision",
     "caption_views",
     "captions_active",
     "displayed_captions",
@@ -702,12 +915,15 @@ __all__ = [
     "next_full_version",
     "parse_time",
     "pick_review_times",
+    "present_full_review",
+    "recommend_caption_decision",
     "record_full_review",
     "require_full_review_permission",
     "resolve_caption",
     "resolve_moment",
     "review_frames",
     "revoke_full_review",
+    "set_caption_decision",
     "summary",
     "sync",
     "write_displayed_captions",

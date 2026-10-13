@@ -270,6 +270,15 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
             out.append(Finding("error", "stale-clean-video", "public/clean.mp4 differs from the recorded clean video"))
     if not (cdir / "brief.md").is_file():
         out.append(Finding("warning", "no-brief", "edit/creative/brief.md has not been written"))
+    else:
+        brief = (cdir / "brief.md").read_text(encoding="utf-8", errors="replace").upper()
+        missing = [w for w in ("USE", "ADAPT", "DO NOT USE") if w not in brief]
+        if missing:
+            out.append(Finding(
+                "warning", "no-treatment-audit",
+                "brief.md has no reference-grammar audit (classify reference characteristics as USE / ADAPT / "
+                f"DO NOT USE with a reason); missing: {', '.join(missing)}",
+            ))
 
     allowed = _allowed_text(cdir, ws)
     sources = [p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES]

@@ -74,7 +74,9 @@ def subprocess_env(root: TempRoot | Path, base: dict[str, str] | None = None) ->
     env = dict(os.environ if base is None else base)
     for var in ("TEMP", "TMP", "TMPDIR"):
         env[var] = str(path)
-    return env
+    from video_edit_agent.core import data_root
+
+    return data_root.apply_cache_env(env)  # npm / model / browser caches live under the product data root too
 
 
 @dataclass

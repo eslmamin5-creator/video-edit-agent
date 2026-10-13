@@ -36,7 +36,9 @@ def model_repo(name: str) -> str:
 
 def _hub_dirs() -> list[Path]:
     """The Hugging Face hub cache(s), as huggingface_hub itself resolves them (HF_HUB_CACHE / HF_HOME / default)."""
-    dirs: list[Path] = []
+    from video_edit_agent.core import data_root
+
+    dirs: list[Path] = [data_root.resolve().cache("models") / "whisper"]  # the product's shared model cache
     try:
         from huggingface_hub import constants
 
@@ -99,8 +101,25 @@ class FasterWhisperProvider(TranscriptionProvider):
         compute_type = self.compute_type if self.compute_type != "auto" else "int8"
         key = (self.model_size, device, compute_type)
         if key not in _model_cache:
+            from video_edit_agent.core import data_root
+
+            root = str(data_root.whisper_root())
+            attempts = (  # shared models first, then a copy already in the old default cache, then fetch to shared
+                {"download_root": root, "local_files_only": True}, {"local_files_only": True},
+                {"download_root": root},
+            )
             try:
-                _model_cache[key] = WhisperModel(self.model_size, device=device, compute_type=compute_type)
+                last: Exception | None = None
+                for extra in attempts:
+                    try:
+                        _model_cache[key] = WhisperModel(
+                            self.model_size, device=device, compute_type=compute_type, **extra,
+                        )
+                        break
+                    except Exception as inner:  # noqa: BLE001 - try the next source
+                        last = inner
+                else:
+                    raise last  # type: ignore[misc]
             except Exception as e:
                 raise TranscriptionUnavailable(
                     f"Local Whisper model '{self.model_size}' is not available locally and could not be "

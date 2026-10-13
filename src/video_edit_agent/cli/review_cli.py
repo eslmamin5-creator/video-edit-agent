@@ -6,8 +6,15 @@ them starts a full render on its own.
 
   videoedit review summary|moments|moment|captions <video>
   videoedit caption approve|revise|reset|approve-all|build <video> ...
-  videoedit moment approve|reject|reopen|note|remove|status <video> <ref> ...
-  videoedit full-review status|allow|revoke|render|approve <video>
+  videoedit moment present|approve|reject|reopen|note|remove|status <video> <ref> ...
+  videoedit caption-decision show|set|recommend <video>
+  videoedit full-review status|allow|revoke|render|present|approve <video>
+
+HUMAN GATES. `moment approve`, `full-review allow` and `full-review approve` are the USER's decisions. Each needs
+`--user-quote` (the user's own words, from a message they sent AFTER the item was presented) and refuses otherwise;
+moments and the full render also need a presentation receipt (`moment present` / `full-review present`) for the
+current revision. The agent presents, then STOPS and waits for the user's next message. It never supplies a quote
+the user did not write, and a valid render or a passing QA check is not an approval.
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ from video_edit_agent.creative_motion import workspace
 
 review_app = typer.Typer(help="Review state in chat: summary, captions, creative moments.")
 caption_app = typer.Typer(help="Caption review actions (display text only; the transcript is never edited).")
+caption_decision_app = typer.Typer(help="The persisted INCLUDE / EXCLUDE / ASK_USER caption decision.")
 moment_app = typer.Typer(help="Creative moment review actions.")
 full_app = typer.Typer(help="The explicit full-review gate and revisioned full renders.")
 console = Console(highlight=False, soft_wrap=True)
@@ -56,7 +64,7 @@ def _moment_block(cdir: Path, v: rv.MomentView, *, frames: bool = True) -> None:
         flags.append("STALE preview")
     if v.invalidated:
         flags.append("approval invalidated")
-    _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.status}  r{v.revision}"
+    _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.stage}  r{v.revision}"
          + (f"  ({'; '.join(flags)})" if flags else ""))
     if v.concept:
         _out(f"    concept: {v.concept}")
@@ -66,6 +74,10 @@ def _moment_block(cdir: Path, v: rv.MomentView, *, frames: bool = True) -> None:
         _out(f"    note: {v.invalidated}")
     if v.note:
         _out(f"    user note: {v.note}")
+    if v.agent_note:
+        _out(f"    agent note (not user feedback): {v.agent_note}")
+    if v.approval:
+        _out(f"    approved by the user: \"{v.approval.get('quote', '')}\" ({v.approval.get('at', '')})")
     if v.has_preview:
         _out(f"    PREVIEW {cdir / v.preview}")
         if frames:
@@ -86,9 +98,17 @@ def _print_summary(s: rv.Summary) -> None:
         low = sum(1 for c in s.captions if c.low_confidence and c.status != rv.APPROVED)
         _out(f"CAPTIONS: reviewed {done}/{len(s.captions)} | pending {len(s.captions) - done} | "
              f"low confidence pending {low}")
+    d = s.caption_decision
+    if d is None:
+        _out("CAPTION DECISION: not made")
+    else:
+        _out(f"CAPTION DECISION: {d['decision']} ({d.get('decided_by', 'agent')}): {d.get('reason', '')}")
     c = s.counts()
-    _out(f"CREATIVE: approved {c[rv.APPROVED]} | needs revision {c[rv.NEEDS_REVISION]} | "
-         f"pending {c[rv.PENDING]} | rejected {c[rv.REJECTED]}")
+    ready = sum(1 for m in s.moments if m.stage == rv.READY_FOR_REVIEW)
+    shown = sum(1 for m in s.moments if m.stage == rv.PRESENTED_FOR_REVIEW)
+    _out(f"CREATIVE: user-approved {c[rv.APPROVED]} | needs revision {c[rv.NEEDS_REVISION]} | "
+         f"ready for review {ready} | presented, awaiting the user {shown} | "
+         f"other pending {c[rv.PENDING] - ready - shown} | rejected {c[rv.REJECTED]}")
     _out(f"BLOCKERS: {len(s.blockers)}")
     for b in s.blockers:
         _out(f"  - {b}")
@@ -211,17 +231,35 @@ def _moment_cmd(video: Path, ref: str, action: str, **kw) -> rv.MomentView:
     return _guard(lambda: rv.moment_action(cdir, ws, sha, ref, action, **kw))
 
 
+_QUOTE = typer.Option(
+    None, "--user-quote",
+    help="The user's own words for this decision, from a message they sent after seeing the item.",
+)
+
+
+@moment_app.command("present")
+def moment_present(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Record that this moment (as it is now) was shown to the user. Then STOP and wait for their answer."""
+    v = _moment_cmd(video, ref, "present")
+    _out(f"Moment {v.id} presented for review (r{v.revision}). Stop here: wait for the user's answer; "
+         "do not approve it yourself.")
+
+
 @moment_app.command("approve")
-def moment_approve(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
-    """Approve a moment (id, number, first/last or time). Needs a current preview."""
-    v = _moment_cmd(video, ref, "approve")
-    _out(f"Moment {v.id} approved (r{v.revision}).")
+def moment_approve(
+    video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), user_quote: str = _QUOTE,
+):
+    """Record the USER's approval of a presented moment. Refused without --user-quote or a presentation receipt."""
+    v = _moment_cmd(video, ref, "approve", user_quote=user_quote)
+    _out(f"Moment {v.id} approved by the user (r{v.revision}).")
 
 
 @moment_app.command("reject")
-def moment_reject(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+def moment_reject(
+    video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), user_quote: str = _QUOTE,
+):
     """Reject a moment's design. It stays a blocker until it is redone (reopen) or removed."""
-    v = _moment_cmd(video, ref, "reject")
+    v = _moment_cmd(video, ref, "reject", user_quote=user_quote)
     _out(f"Moment {v.id} rejected.")
 
 
@@ -236,10 +274,15 @@ def moment_reopen(video: Path = typer.Argument(..., exists=True), ref: str = typ
 def moment_note(
     video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), text: str = typer.Argument(...),
     keep_status: bool = typer.Option(False, "--keep-status", help="Record the note without marking NEEDS_REVISION."),
+    user_quote: str = _QUOTE,
 ):
-    """Record the user's feedback verbatim; marks the moment NEEDS_REVISION unless --keep-status."""
-    v = _moment_cmd(video, ref, "note", note=text, keep_status=keep_status)
-    _out(f"Moment {v.id}: {v.status}. Note kept: {v.note}")
+    """User feedback (with --user-quote) marks the moment NEEDS_REVISION unless --keep-status. Without
+    --user-quote the text is only the agent's own remark: it is not feedback and changes no status."""
+    v = _moment_cmd(video, ref, "note", note=text, keep_status=keep_status, user_quote=user_quote)
+    if user_quote:
+        _out(f"Moment {v.id}: {v.status}. Note kept: {v.note}")
+    else:
+        _out(f"Moment {v.id}: agent note recorded (not user feedback; status unchanged: {v.status}).")
 
 
 @moment_app.command("remove")
@@ -255,7 +298,7 @@ def moment_status(video: Path = typer.Argument(..., exists=True)):
     """Compact status of every moment."""
     _, cdir, ws, sha = _ctx(video)
     for v in rv.sync(cdir, ws, sha):
-        _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.status}  r{v.revision}"
+        _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.stage}  r{v.revision}"
              + ("  STALE" if v.stale and v.has_preview else "") + (f"  note: {v.note}" if v.note else ""))
 
 
@@ -272,19 +315,21 @@ def full_status(video: Path = typer.Argument(..., exists=True)):
     for b in s.blockers:
         _out(f"  - {b}")
     perm = full.get("permission")
-    _out("PERMISSION: " + (f"granted {perm['granted_at']}" if perm else "not granted"))
+    _out("PERMISSION: " + (f"granted by the user {perm['granted_at']}" if perm else "not granted"))
     for r in full.get("versions", []):
-        _out(f"v{int(r['version']):03d}  {r['file']}  {r.get('duration_s')}s  "
-             f"{'APPROVED' if r.get('approved') else 'not approved'}")
+        stage = "USER_APPROVED" if r.get("approved") else (
+            "PRESENTED_FOR_REVIEW" if r.get("presented") else "READY_FOR_REVIEW")
+        _out(f"v{int(r['version']):03d}  {r['file']}  {r.get('duration_s')}s  {stage}")
     if not full.get("versions"):
         _out("No full review render yet.")
 
 
 @full_app.command("allow")
-def full_allow(video: Path = typer.Argument(..., exists=True)):
-    """Record the user's explicit permission for ONE full review render. Refused while blockers remain."""
+def full_allow(video: Path = typer.Argument(..., exists=True), user_quote: str = _QUOTE):
+    """Record the USER's explicit permission for ONE full review render. Needs --user-quote; refused while
+    blockers remain."""
     _, cdir, ws, sha = _ctx(video)
-    _guard(lambda: rv.grant_full_review(cdir, ws, sha))
+    _guard(lambda: rv.grant_full_review(cdir, ws, sha, user_quote=user_quote))
     _out("Permission recorded for one full review render. Run: videoedit full-review render")
 
 
@@ -384,17 +429,33 @@ def full_render(
     _out("This is a review render, not final: whole-video approval is a separate step.")
 
 
+@full_app.command("present")
+def full_present(
+    video: Path = typer.Argument(..., exists=True),
+    version: int | None = typer.Option(None, "--version", help="Default: the latest."),
+):
+    """Record that the full review render was shown to the user. Then STOP and wait for their answer."""
+    _, cdir, ws, sha = _ctx(video)
+    rec = _guard(lambda: rv.present_full_review(cdir, ws, sha, version))
+    _out(f"Full review v{int(rec['version']):03d} presented for review. Stop here: whole-video approval is "
+         "the user's decision.")
+
+
 @full_app.command("approve")
 def full_approve(
     video: Path = typer.Argument(..., exists=True),
     version: int | None = typer.Option(None, "--version", help="Default: the latest."),
+    user_quote: str = _QUOTE,
 ):
-    """Whole-video approval of a full review render; exports it to the project's final output."""
+    """Whole-video approval by the USER of a presented full review render; exports it to the final output.
+    Needs --user-quote and a presentation receipt."""
     from video_edit_agent.localization.interface import t
     from video_edit_agent.product import final_export
 
     lang = _lang()
     edit_dir, cdir, ws, sha = _ctx(video)
+    if not (user_quote or "").strip():
+        _guard(lambda: rv.approve_full_review(cdir, ws, sha, version, user_quote=user_quote))  # raises: no quote
     state = rv.full_state(cdir)
     versions = state.get("versions", [])
     chosen = next(
@@ -410,8 +471,8 @@ def full_approve(
         if not val.ok:
             _out(t("p4_final_refused", lang, why="; ".join(val.problems)))
             raise typer.Exit(code=1)
-    rec = _guard(lambda: rv.approve_full_review(cdir, ws, sha, version))
-    _out(f"Full review v{int(rec['version']):03d} approved as the whole video.")
+    rec = _guard(lambda: rv.approve_full_review(cdir, ws, sha, version, user_quote=user_quote))
+    _out(f"Full review v{int(rec['version']):03d} approved by the user as the whole video.")
     try:
         done = final_export.export_final(
             edit_dir, cdir / rec["file"], original=original, review_version=int(rec["version"]),
@@ -424,4 +485,55 @@ def full_approve(
     _out("Earlier full-review versions are kept; your original was not changed.")
 
 
-__all__ = ["caption_app", "full_app", "moment_app", "review_app"]
+# ---- the caption decision ------------------------------------------------------------------------------------
+
+
+@caption_decision_app.command("show")
+def caption_decision_show(video: Path = typer.Argument(..., exists=True)):
+    """The persisted caption decision (or that none was made yet)."""
+    _, cdir, _, _ = _ctx(video)
+    d = rv.caption_decision(cdir)
+    if d is None:
+        _out("CAPTION DECISION: not made (INCLUDE, EXCLUDE or ASK_USER is required before review can finish).")
+        return
+    _out(f"CAPTION DECISION: {d['decision']} ({d.get('decided_by', 'agent')}): {d.get('reason', '')}")
+    for e in d.get("evidence", []):
+        _out(f"  evidence: {e}")
+
+
+@caption_decision_app.command("set")
+def caption_decision_set(
+    video: Path = typer.Argument(..., exists=True),
+    decision: str = typer.Argument(..., help="INCLUDE | EXCLUDE | ASK_USER"),
+    reason: str = typer.Option(..., "--reason", help="Short reason."),
+    evidence: list[str] = typer.Option([], "--evidence", help="Repeatable: request / reference / spoken / format."),
+    user_quote: str = _QUOTE,
+):
+    """Record the caption decision. Resolving an ASK_USER needs the user's answer (--user-quote)."""
+    _, cdir, _, _ = _ctx(video)
+    d = _guard(lambda: rv.set_caption_decision(cdir, decision, reason, evidence=evidence, user_quote=user_quote))
+    _out(f"Caption decision: {d['decision']} ({d['decided_by']}): {d['reason']}")
+    if d["decision"] == rv.INCLUDE:
+        _out("Build the caption blocks: videoedit caption build <video>")
+    elif d["decision"] == rv.ASK_USER:
+        _out("Ask the user in chat, then stop and wait for their answer.")
+
+
+@caption_decision_app.command("recommend")
+def caption_decision_recommend(
+    references_total: int = typer.Option(0, "--references"),
+    references_with_captions: int = typer.Option(0, "--references-with-captions"),
+    user_request: str = typer.Option("", "--user-request", help="yes | no | (empty: not asked)"),
+    no_speech: bool = typer.Option(False, "--no-speech"),
+    target_format: str = typer.Option("", "--format"),
+):
+    """A deterministic starting point from the evidence. It is input to the decision, not the decision."""
+    r = rv.recommend_caption_decision(
+        user_request=user_request or None, references_total=references_total,
+        references_with_captions=references_with_captions, has_spoken_content=not no_speech,
+        target_format=target_format,
+    )
+    _out(f"{r['decision']} ({r['strength']}): {r['reason']}")
+
+
+__all__ = ["caption_app", "caption_decision_app", "full_app", "moment_app", "review_app"]

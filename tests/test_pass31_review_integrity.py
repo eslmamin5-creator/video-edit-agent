@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import human_gate as hg
 from video_edit_agent.creative_motion import moments as moments_mod
 from video_edit_agent.creative_motion import review as rv
 
@@ -63,6 +64,7 @@ def _env(tmp_path: Path, *, preview: bool = True):
         {"id": "mom-c", "start": 20.0, "end": 24.0, "concept": "c", "why": "wc"},
     ]
     moments_mod.save(cdir, {"version": 1, "moments": ms})
+    hg.decide_captions(cdir)
     if preview:
         for m in ms:
             _preview(cdir, ws, m["id"])
@@ -85,7 +87,7 @@ def _status(cdir, ws):
 
 def _approve_all(cdir, ws):
     for mid in ("mom-a", "mom-b", "mom-c"):
-        rv.moment_action(cdir, ws, SHA, mid, "approve")
+        hg.user_approve(cdir, ws, SHA, mid)
 
 
 def _edit(ws: Path, rel: str, old: str, new: str) -> None:
@@ -166,9 +168,8 @@ def test_timeline_placement_of_a_moment_is_part_of_its_dependency(tmp_path):
     v = _status(cdir, ws)
     assert v["mom-b"].status == rv.PENDING
     assert v["mom-a"].status == rv.APPROVED and v["mom-c"].status == rv.APPROVED
-    _approve = rv.moment_action  # an unrelated declaration in the same file touches nobody
     _preview(cdir, ws, "mom-b")
-    _approve(cdir, ws, SHA, "mom-b", "approve")
+    hg.user_approve(cdir, ws, SHA, "mom-b")  # an unrelated declaration in the same file touches nobody
     _edit(ws, "src/Main.tsx", "<div>chrome</div>", "<div>chrome v2</div>")
     assert all(x.status == rv.APPROVED for x in _status(cdir, ws).values())
 
@@ -193,7 +194,7 @@ def test_unlocatable_moment_falls_back_to_all_sources(tmp_path):
     data["moments"].append({"id": "mystery", "start": 40.0, "end": 44.0})
     moments_mod.save(cdir, data)
     _preview(cdir, ws, "mystery")
-    rv.moment_action(cdir, ws, SHA, "mystery", "approve")
+    hg.user_approve(cdir, ws, SHA, "mystery")
     _edit(ws, "src/scenes.tsx", "<div>third</div>", "<div>third!</div>")
     assert _status(cdir, ws)["mystery"].status == rv.PENDING  # broad, but never wrong
 
@@ -218,7 +219,7 @@ def test_legacy_whole_src_records_are_adopted_when_still_current(tmp_path):
     state["moments"]["mom-a"] = {
         "status": rv.APPROVED, "note": "", "revision": 1, "last_hash": moments_mod.source_hash(ws, SHA),
         "approved_hash": moments_mod.source_hash(ws, SHA), "approved_assets": rv.assets_hash(ws),
-        "invalidated": None,
+        "invalidated": None, "approval": {"actor": "user", "quote": "fine", "at": "2026-01-01T00:00:00+00:00"},
     }
     rv._save(cdir, state)
     v = _status(cdir, ws)
@@ -319,19 +320,19 @@ def test_preview_rendered_with_the_edit_is_current_and_reset_makes_it_stale(tmp_
 
 def test_removed_moment_is_not_a_blocker_but_rejected_is(tmp_path):
     cdir, ws = _env(tmp_path)
-    rv.moment_action(cdir, ws, SHA, "mom-a", "approve")
-    rv.moment_action(cdir, ws, SHA, "mom-c", "approve")
+    hg.user_approve(cdir, ws, SHA, "mom-a")
+    hg.user_approve(cdir, ws, SHA, "mom-c")
     rv.moment_action(cdir, ws, SHA, "mom-b", "reject")
     s = rv.summary(cdir, ws, SHA)
     assert s.blockers == [f"moment mom-b ({rv.fmt_time(10)}-{rv.fmt_time(14)}): rejected"]
     with pytest.raises(rv.ReviewError):
-        rv.grant_full_review(cdir, ws, SHA)
+        hg.user_grant(cdir, ws, SHA)
     rv.moment_action(cdir, ws, SHA, "00:12", "remove")  # "شيل المشهد عند 00:12"
     assert [m["id"] for m in moments_mod.load(cdir)["moments"]] == ["mom-a", "mom-c"]
     s = rv.summary(cdir, ws, SHA)
     assert s.blockers == []
     assert [m.id for m in s.moments] == ["mom-a", "mom-c"]
-    assert rv.grant_full_review(cdir, ws, SHA)["fingerprint"]
+    assert hg.user_grant(cdir, ws, SHA)["fingerprint"]
     state = json.loads((cdir / rv.REVIEW_FILE).read_text(encoding="utf-8"))
     assert state["removed"][0]["id"] == "mom-b" and "mom-b" not in state["moments"]
 
@@ -339,14 +340,14 @@ def test_removed_moment_is_not_a_blocker_but_rejected_is(tmp_path):
 def test_gate_still_needs_zero_real_blockers_after_a_targeted_revision(tmp_path):
     cdir, ws = _env(tmp_path)
     _approve_all(cdir, ws)
-    rv.grant_full_review(cdir, ws, SHA)
+    hg.user_grant(cdir, ws, SHA)
     _edit(ws, "src/scenes.tsx", "<div>third</div>", "<div>third again</div>")
     with pytest.raises(rv.ReviewError, match="blocker"):
         rv.require_full_review_permission(cdir, ws, SHA)
     _preview(cdir, ws, "mom-c")
     with pytest.raises(rv.ReviewError):  # the new revision has to be approved again
         rv.require_full_review_permission(cdir, ws, SHA)
-    rv.moment_action(cdir, ws, SHA, "mom-c", "approve")
+    hg.user_approve(cdir, ws, SHA, "mom-c")
     with pytest.raises(rv.ReviewError, match="permission|changed"):
         rv.require_full_review_permission(cdir, ws, SHA)  # permission was voided by the change
     assert len(rv.summary(cdir, ws, SHA).blockers) == 0

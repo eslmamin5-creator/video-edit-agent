@@ -358,12 +358,23 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "treatment and a timeline storyboard in `../brief.md` (free markdown; see `guidance/03_brief_and_qa.md`). "
             "A short request does not mean a shallow treatment."
         ),
-        "2. Challenge the storyboard for repetition and timidity BEFORE writing substantial TSX.",
+        (
+            "   In the brief, classify each important reference characteristic as USE / ADAPT / DO NOT USE with a "
+            "reason, run the contradiction check, and record the caption decision (INCLUDE / EXCLUDE / ASK_USER)."
+        ),
+        (
+            "2. Challenge the storyboard for repetition and timidity BEFORE writing substantial TSX; for each beat "
+            "ask whether it is just a label/chip/box/count/question mark and, if so, find a stronger idea."
+        ),
         "3. Prepare the assets it needs; register the designed moments in `../moments.json` (id, start, end, concept, why).",
         "4. Write Remotion TSX in `src/`.",
         "5. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
         "6. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
         "7. `videoedit studio lint <video>` for technical checks only.",
+        (
+            "8. STOP after presenting. Approval (`moment approve`, `full-review allow|approve`) needs the user's "
+            "own words via `--user-quote`; never approve, add user notes or grant permission yourself."
+        ),
         "",
         "Tools: `videoedit studio status|install|render|frames|matte|lint|moments <video>`.",
         "",
