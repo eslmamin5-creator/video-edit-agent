@@ -13,6 +13,7 @@ from video_edit_agent.core.project import ProjectPaths
 from video_edit_agent.creative_motion import audio_check, tools, workspace
 from video_edit_agent.creative_motion import frames as frames_mod
 from video_edit_agent.creative_motion import moments as moments_mod
+from video_edit_agent.creative_motion import review as review_mod
 from video_edit_agent.creative_motion import runtime as runtime_mod
 
 app = typer.Typer(help="Direct Remotion creative workspace: clean video + references + brand, your own TSX.")
@@ -252,14 +253,17 @@ def install(
     console.print("Installed.")
 
 
-def _current_hash(edit_dir: Path, manifest: dict, moment: dict | None = None) -> str:
-    return moments_mod.source_hash(
-        workspace.workspace_dir(edit_dir), manifest["clean"]["sha"], (moment or {}).get("files"),
+def _current_hash(edit_dir: Path, manifest: dict, moment: dict) -> str:
+    """The moment's dependency-scoped hash (its own sources, assets and the caption edits inside its range)."""
+    return review_mod.moment_hash(
+        workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir), manifest["clean"]["sha"], moment,
     )
 
 
 def _stale_ids(edit_dir: Path, manifest: dict) -> list[str]:
-    data = moments_mod.load(workspace.creative_dir(edit_dir))
+    cdir = workspace.creative_dir(edit_dir)
+    review_mod.sync(cdir, workspace.workspace_dir(edit_dir), manifest["clean"]["sha"])  # adopts legacy hashes
+    data = moments_mod.load(cdir)
     return [
         str(m["id"]) for m in data["moments"] if moments_mod.is_stale(m, _current_hash(edit_dir, manifest, m))
     ]
@@ -275,6 +279,11 @@ def render(
     frames: int = typer.Option(6, "--frames", help="How many frames go on the contact sheet."),
     composition: str = typer.Option("Main", "--composition"),
     allow_silent: bool = typer.Option(False, "--allow-silent", help="This render is meant to have no audio (one-off)."),
+    files: str | None = typer.Option(
+        None, "--files",
+        help="With --moment: comma list of workspace files (src/...) this moment depends on. Registers them so only "
+             "changes to those files stale this moment.",
+    ),
 ):
     """Render the whole video or a range, then extract frames and a contact sheet to look at."""
     edit_dir, manifest = _need_workspace(video)
@@ -287,6 +296,10 @@ def render(
             console.print(f"[red]Unknown moment id: {moment}[/red]")
             raise typer.Exit(code=1)
         start, end = float(m["start"]), float(m["end"])
+        if files is not None:
+            m["files"] = sorted({f.strip().replace("\\", "/") for f in files.split(",") if f.strip()})
+            moments_mod.save(cdir, data)
+    review_mod.write_displayed_captions(cdir)  # compositions render the effective (approved) caption text
     name = f"moment-{moment}" if moment else (f"range-{start}-{end}" if start is not None else "full")
     out = cdir / "previews" / f"{name}.mp4"
     temp = _temp_root(edit_dir)
@@ -409,7 +422,9 @@ def lint(video: Path = typer.Argument(..., exists=True)):
 def moments_cmd(video: Path = typer.Argument(..., exists=True)):
     """List the registered moments, their status and whether their preview is stale."""
     edit_dir, manifest = _need_workspace(video)
-    data = moments_mod.load(workspace.creative_dir(edit_dir))
+    cdir = workspace.creative_dir(edit_dir)
+    review_mod.sync(cdir, workspace.workspace_dir(edit_dir), manifest["clean"]["sha"])  # adopts legacy hashes
+    data = moments_mod.load(cdir)
     if not data["moments"]:
         console.print("No moments registered (edit edit/creative/moments.json).")
         return

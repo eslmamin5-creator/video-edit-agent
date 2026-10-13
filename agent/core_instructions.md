@@ -285,9 +285,21 @@ Rules:
 - Captions exist only if `caption_blocks.json` exists (`caption build` activates them from the transcript).
   `caption revise` changes the displayed text only; the verbatim transcript is never edited and spoken Arabic
   is never translated or formalized. Low confidence is marked only where word confidences are actually known.
-- Approvals are bound to the sources they were given for. If the TSX, clean video or a referenced asset
-  changes, the moment returns to PENDING (`approval invalidated`): say so and ask again. A new preview of a
-  reviewed moment is a new revision that needs a fresh look.
+- **Displayed captions are authoritative for rendering.** Every `caption revise|reset|build` regenerates
+  `workspace/public/captions.json` (id, start, end, `text` = the displayed text, `verbatim`, `edited`), and every
+  `studio render` refreshes it first. Compositions must render captions from that file's `text`, never from
+  `transcript.json` or hard-coded strings; spoken dialect stays verbatim unless the user supplied the edit. A
+  caption edit therefore reaches the next targeted render without touching the transcript.
+- Approvals are bound to **that moment's own dependencies**, not the whole workspace: its TSX declarations and
+  what they reference (helpers, kit components), the lines that place it on the timeline, the assets it
+  mentions, the clean video, and the displayed caption edits inside its time range. Editing, re-rendering or
+  re-captioning one moment leaves the others approved. A changed dependency returns only that moment to
+  PENDING (`approval invalidated`): say so and ask again. A new preview of a reviewed moment is a new revision
+  that needs a fresh look. If a moment's code cannot be matched to its id (components named differently), register
+  its files with `studio render <video> --moment <id> --files src/a.tsx,src/kit.tsx`; otherwise it depends on
+  all of `src/`.
+- `moment remove` takes a moment out of the plan for good: it no longer blocks anything. A **rejected** moment
+  still in the plan stays a blocker until it is revised, reopened or removed.
 - Moment approval is **not** whole-video approval. Nothing is "final" until the user explicitly approves the
   full review render.
 

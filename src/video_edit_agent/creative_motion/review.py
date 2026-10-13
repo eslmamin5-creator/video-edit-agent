@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from video_edit_agent.creative_motion import deps as deps_mod
 from video_edit_agent.creative_motion import moments as moments_mod
 
 PENDING, APPROVED, NEEDS_REVISION, REJECTED = "PENDING", "APPROVED", "NEEDS_REVISION", "REJECTED"
@@ -33,7 +34,7 @@ CAPTION_OVERRIDES_FILE = "caption_overrides.json"
 FULL_PREFIX = "full_review_v"
 LOW_CONFIDENCE = 0.5  # a word below this is "genuinely known to be doubtful"
 NEAR_S = 1.5  # a timestamp this close to a block / moment still resolves to it
-_SKIP_PUBLIC = {"clean.mp4", "transcript.json", "meta.json"}
+_SKIP_PUBLIC = {"clean.mp4", "transcript.json", "meta.json", "captions.json"}
 
 
 class ReviewError(Exception):
@@ -155,19 +156,43 @@ def _ordered(data: dict) -> list[dict]:
     return sorted(data["moments"], key=lambda m: (float(m.get("start", 0) or 0), str(m.get("id"))))
 
 
+def displayed_edits(creative_dir: Path) -> list[dict]:
+    """The caption edits that are actually displayed: valid overrides only (a stale override is ignored)."""
+    cdir = Path(creative_dir)
+    if not captions_active(cdir):
+        return []
+    return [{"id": c.id, "start": c.start, "end": c.end, "text": c.displayed} for c in caption_views(cdir) if c.edited]
+
+
+def moment_hash(
+    creative_dir: Path, workspace: Path, clean_sha: str, moment: dict, *, data: dict | None = None,
+    edits: list[dict] | None = None, index: deps_mod.Index | None = None,
+) -> str:
+    """The dependency-scoped fingerprint of one moment: its own sources, assets, time range and the displayed
+    caption edits inside that range. Editing another moment's code or a caption elsewhere does not change it."""
+    d = data if data is not None else moments_mod.load(Path(creative_dir))
+    ids = [str(x.get("id")) for x in d["moments"]]
+    ed = edits if edits is not None else displayed_edits(creative_dir)
+    return deps_mod.moment_hash(workspace, clean_sha, moment, ids, ed, index=index)
+
+
 def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView]:
     """Brings review state in line with the registry and the current sources, persists it and returns the views.
 
-    The invalidation rules (all deterministic):
+    The invalidation rules (all deterministic, all scoped to the moment's own dependencies):
       - a new preview (different source hash) of an APPROVED or NEEDS_REVISION moment makes it PENDING again and
         bumps its revision: the revision has to be looked at,
-      - an APPROVED moment whose sources (TSX, clean video, referenced assets) changed since approval is PENDING
-        again with `invalidated` saying why, even when nobody re-rendered yet."""
+      - an APPROVED moment whose own sources (its TSX and what it references, the clean video, its assets, the
+        displayed captions inside its time range) changed since approval is PENDING again with `invalidated`
+        saying why, even when nobody re-rendered yet. Other moments keep their approval."""
     cdir = Path(creative_dir)
     data = moments_mod.load(cdir)
     state = _state(cdir)
     views: list[MomentView] = []
     live = set()
+    index = deps_mod.Index(workspace)
+    edits = displayed_edits(cdir)
+    dirty = False
     for n, m in enumerate(_ordered(data), start=1):
         mid = str(m.get("id"))
         live.add(mid)
@@ -175,8 +200,22 @@ def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView
             mid, {"status": PENDING, "note": "", "revision": 0, "last_hash": None, "approved_hash": None,
                   "approved_assets": None, "invalidated": None},
         )
-        cur = moments_mod.source_hash(workspace, clean_sha, m.get("files"))
-        cur_assets = assets_hash(workspace, m.get("files"))
+        cur = moment_hash(cdir, workspace, clean_sha, m, data=data, edits=edits, index=index)
+        # Records written before dependency scoping carry a whole-src hash. Adopt them only when they were still
+        # current under the old rule: the move to the scoped hash must not invent or erase a review decision.
+        legacy = None
+        old = m.get("source_hash")
+        if old and not str(old).startswith(deps_mod.PREFIX):
+            legacy = legacy or (moments_mod.source_hash(workspace, clean_sha, m.get("files")), assets_hash(workspace, m.get("files")))
+            if old == legacy[0]:
+                if rec["last_hash"] == old:
+                    rec["last_hash"] = cur
+                m["source_hash"], dirty = cur, True
+        ah = rec.get("approved_hash")
+        if rec["status"] == APPROVED and ah and not str(ah).startswith(deps_mod.PREFIX):
+            legacy = legacy or (moments_mod.source_hash(workspace, clean_sha, m.get("files")), assets_hash(workspace, m.get("files")))
+            if ah == legacy[0] and rec.get("approved_assets") == legacy[1]:
+                rec["approved_hash"], rec["approved_assets"] = cur, None
         shown = m.get("source_hash")
         if shown and shown != rec["last_hash"]:
             rec["revision"] = rec["revision"] + 1 if rec["last_hash"] else max(1, rec["revision"])
@@ -184,11 +223,9 @@ def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView
                 rec["status"], rec["approved_hash"], rec["approved_assets"] = PENDING, None, None
                 rec["invalidated"] = "a new preview was rendered since the last review: it needs a fresh look"
             rec["last_hash"] = shown
-        if rec["status"] == APPROVED and (
-            rec["approved_hash"] != cur or rec["approved_assets"] != cur_assets
-        ):
+        if rec["status"] == APPROVED and rec["approved_hash"] != cur:
             rec["status"], rec["approved_hash"], rec["approved_assets"] = PENDING, None, None
-            rec["invalidated"] = "sources (TSX, clean video or assets) changed since approval"
+            rec["invalidated"] = "this moment's sources (TSX, clean video, assets or captions in its range) changed since approval"
         stale = moments_mod.is_stale(m, cur)
         views.append(MomentView(
             ordinal=n, id=mid, start=float(m.get("start", 0) or 0), end=float(m.get("end", 0) or 0),
@@ -198,6 +235,8 @@ def sync(creative_dir: Path, workspace: Path, clean_sha: str) -> list[MomentView
         ))
     for gone in [k for k in state["moments"] if k not in live]:
         del state["moments"][gone]
+    if dirty:
+        moments_mod.save(cdir, data)
     _save(cdir, state)
     return views
 
@@ -238,9 +277,9 @@ def resolve_moment(views: list[MomentView], ref: str) -> MomentView:
     return _nearest(views, t, "moment")
 
 
-def _hash_for(workspace: Path, clean_sha: str, creative_dir: Path, moment_id: str) -> tuple[str, str]:
+def _hash_for(workspace: Path, clean_sha: str, creative_dir: Path, moment_id: str) -> str:
     m = moments_mod.find(moments_mod.load(creative_dir), moment_id) or {}
-    return (moments_mod.source_hash(workspace, clean_sha, m.get("files")), assets_hash(workspace, m.get("files")))
+    return moment_hash(creative_dir, workspace, clean_sha, m)
 
 
 def moment_action(
@@ -257,7 +296,7 @@ def moment_action(
             raise ReviewError(f"Moment {view.id} has no preview yet: render it first.")
         if view.stale:
             raise ReviewError(f"The preview of moment {view.id} is stale (sources changed): render it again first.")
-        rec["approved_hash"], rec["approved_assets"] = _hash_for(workspace, clean_sha, cdir, view.id)
+        rec["approved_hash"], rec["approved_assets"] = _hash_for(workspace, clean_sha, cdir, view.id), None
         rec["status"], rec["invalidated"] = APPROVED, None
     elif action == "reject":
         rec["status"], rec["approved_hash"], rec["approved_assets"] = REJECTED, None, None
@@ -372,6 +411,7 @@ def build_caption_blocks(creative_dir: Path, transcript_path: Path) -> list[dict
             "min_confidence": round(min(confs), 3) if confs else None,
         })
     _write(Path(creative_dir) / CAPTION_BLOCKS_FILE, {"version": 1, "blocks": blocks})
+    write_displayed_captions(creative_dir)
     return blocks
 
 
@@ -451,8 +491,42 @@ def caption_action(creative_dir: Path, ref: str | None, action: str, *, text: st
             raise ReviewError(f"unknown action {action}")
         touched = [v]
     _write(cdir / CAPTION_OVERRIDES_FILE, store)
+    write_displayed_captions(cdir)
     fresh = {c.id: c for c in caption_views(cdir)}
     return [fresh[t.id] for t in touched]
+
+
+DISPLAYED_CAPTIONS_FILE = "captions.json"  # in the workspace's public/: what a composition should render
+
+
+def write_displayed_captions(creative_dir: Path) -> Path | None:
+    """Writes `workspace/public/captions.json`: every caption block with the text to DISPLAY (the override while it
+    is valid, else the verbatim text), so a composition renders what the user approved. Generated, never edited by
+    hand; the transcript and `caption_blocks.json` are only read. Returns None when captions are not active or the
+    workspace does not exist."""
+    cdir = Path(creative_dir)
+    pub = cdir / "workspace" / "public"
+    if not captions_active(cdir) or not pub.is_dir():
+        return None
+    doc = {
+        "version": 1,
+        "note": "Generated by the product from caption_blocks.json + caption_overrides.json. Render `text`; "
+                "`verbatim` is the spoken transcript text and is never changed.",
+        "captions": [
+            {"id": v.id, "start": v.start, "end": v.end, "text": v.displayed, "verbatim": v.verbatim,
+             "edited": v.edited}
+            for v in caption_views(cdir)
+        ],
+    }
+    out = pub / DISPLAYED_CAPTIONS_FILE
+    new = json.dumps(doc, ensure_ascii=False, indent=2)
+    try:
+        if out.is_file() and out.read_text(encoding="utf-8") == new:
+            return out
+    except OSError:
+        pass
+    out.write_text(new, encoding="utf-8")
+    return out
 
 
 def displayed_captions(creative_dir: Path) -> list[dict]:
@@ -603,9 +677,38 @@ def approve_full_review(creative_dir: Path, workspace: Path, clean_sha: str, ver
 
 
 __all__ = [
-    "APPROVED", "NEEDS_REVISION", "PENDING", "REJECTED", "STATUSES", "CaptionView", "MomentView", "ReviewError",
-    "Summary", "approve_full_review", "assets_hash", "build_caption_blocks", "caption_action", "caption_views",
-    "captions_active", "displayed_captions", "fmt_time", "full_state", "grant_full_review", "moment_action",
-    "next_full_version", "parse_time", "pick_review_times", "record_full_review", "require_full_review_permission",
-    "resolve_caption", "resolve_moment", "review_frames", "revoke_full_review", "summary", "sync",
+    "APPROVED",
+    "NEEDS_REVISION",
+    "PENDING",
+    "REJECTED",
+    "STATUSES",
+    "CaptionView",
+    "MomentView",
+    "ReviewError",
+    "Summary",
+    "approve_full_review",
+    "assets_hash",
+    "build_caption_blocks",
+    "caption_action",
+    "caption_views",
+    "captions_active",
+    "displayed_captions",
+    "displayed_edits",
+    "fmt_time",
+    "full_state",
+    "grant_full_review",
+    "moment_action",
+    "moment_hash",
+    "next_full_version",
+    "parse_time",
+    "pick_review_times",
+    "record_full_review",
+    "require_full_review_permission",
+    "resolve_caption",
+    "resolve_moment",
+    "review_frames",
+    "revoke_full_review",
+    "summary",
+    "sync",
+    "write_displayed_captions",
 ]

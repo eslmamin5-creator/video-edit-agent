@@ -32,7 +32,7 @@ def _env(tmp_path: Path, n: int = 3, *, preview: bool = True):
 
 
 def _preview(cdir: Path, ws: Path, mid: str) -> None:
-    h = moments_mod.source_hash(ws, SHA)
+    h = rv.moment_hash(cdir, ws, SHA, moments_mod.find(moments_mod.load(cdir), mid))
     (cdir / "previews").mkdir(exist_ok=True)
     (cdir / "previews" / f"moment-{mid}.mp4").write_bytes(b"mp4")
     moments_mod.record_preview(cdir, mid, preview=f"previews/moment-{mid}.mp4", screenshots=[], current_hash=h)
@@ -98,7 +98,10 @@ def test_stale_tsx_clean_video_and_asset_changes_invalidate_approval(tmp_path):
     (ws / "public" / "matte" / "pic.webm").write_bytes(b"matte-v2")  # referenced asset changed
     v = _status(cdir, ws, "m1")
     assert v.status == rv.PENDING and "changed since approval" in v.invalidated
-    # re-approving needs a fresh preview only when the preview itself is stale; the asset isn't part of that hash
+    # the preview was rendered with the old asset: it is stale until it is rendered again
+    with pytest.raises(rv.ReviewError):
+        rv.moment_action(cdir, ws, SHA, "m1", "approve")
+    _preview(cdir, ws, "m1")
     rv.moment_action(cdir, ws, SHA, "m1", "approve")
     assert _status(cdir, ws, "m1").status == rv.APPROVED
     (ws / "src" / "a.tsx").write_text("edited", encoding="utf-8")
@@ -165,7 +168,7 @@ def test_review_frames_extracts_cached_stills(tmp_path):
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x284:rate=10:duration=2",
          "-pix_fmt", "yuv420p", str(mp4)], check=True,
     )
-    h = moments_mod.source_hash(ws, SHA)
+    h = rv.moment_hash(cdir, ws, SHA, moments_mod.find(moments_mod.load(cdir), "m1"))
     moments_mod.record_preview(cdir, "m1", preview="previews/moment-m1.mp4", screenshots=[], current_hash=h)
     v = rv.sync(cdir, ws, SHA)[0]
     shots = rv.review_frames(cdir, v)
