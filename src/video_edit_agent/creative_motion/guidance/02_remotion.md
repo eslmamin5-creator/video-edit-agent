@@ -54,5 +54,9 @@ fit into.
 - `videoedit studio status <video>` reports Node, npm, Remotion and browser.
 - `videoedit studio install <video> --approve` installs workspace dependencies
   (needs network, large). It is never run for you without that flag.
+- `videoedit studio relink <video> [--apply]` moves an older project onto the shared runtime (no download; the
+  old `node_modules` is kept under `creative/_runtime_backup/`).
+- `videoedit studio review <video>` opens Remotion Studio locally for the user to watch the composition. It never
+  renders, installs or approves; feedback and approval happen in chat.
 - Remotion's license has conditions for some organizations. This product does not
   decide that for you; see https://www.remotion.dev/docs/license.

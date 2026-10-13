@@ -255,6 +255,8 @@ TSX in `workspace/src/` directly. Tools: `videoedit studio render|frames|matte|l
 Render only after the runtime is ready; `studio install --approve` is the only networked step, and it
 installs Remotion ONCE per toolchain version under the shared data root (`videoedit data-root
 show|set|audit`), linked into each project; npm / model / browser caches live under that root too.
+An older project that still has its own `node_modules` is switched with `videoedit studio relink <video>`
+(plan) / `--apply`: no download; its folder is moved to `creative/_runtime_backup/` and stays recoverable.
 Check rendered frames yourself and revise. User direction outranks inferred choices; never
 translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
 pipeline; the two are never mixed.
@@ -276,8 +278,9 @@ stills are only orientation. Show the stills, say what the moment does in plain 
 | "التاني النص كبير قوي" | `moment note <video> 2 "<their words>" --user-quote "<their exact words>"`, edit that moment's TSX, `studio render --moment <id>`, present the new stills, wait |
 | "شيل المشهد عند 00:40" | `moment remove <video> 00:40`, remove its TSX |
 | "مش عاجبني آخر مشهد" | `moment reject <video> last`, or `note` if they want it changed |
-| "غير الكابشن عند 00:23 إلى ..." | `caption revise <video> 00:23 "<exact text>"` |
-| "الكابشن ده تمام" / "كل الكابشنز تمام" | `caption approve <video> <id>` / `caption approve-all <video>` |
+| "غير الكابشن عند 00:23 إلى ..." | `caption revise <video> 00:23 "<exact text>" --user-quote "<their words>"` |
+| "الأول تمام، غير التاني إلى ..." | `caption approve <video> 1 --user-quote "<their words>"`, `caption revise <video> 2 "<exact text>" --user-quote "<their words>"` |
+| "الكابشن ده تمام" / "كل الكابشنز تمام" | `caption approve <video> <id> --user-quote "..."` / `caption approve-all <video> --user-quote "..."` |
 | "ارجع الكابشن زي ما كان" | `caption reset <video> <id>` |
 | changed their mind | `moment reopen <video> <ref>` |
 
@@ -310,6 +313,19 @@ Rules:
   Never simulate "approving honestly", never write notes "as the user", never invent a quote, and never treat a
   good render as approval. A note without `--user-quote` is recorded as your own note, not feedback. (A CLI cannot
   prove who typed; the guarantee is auditable, enforceable state, and the quote is the record.)
+- **Captions are PRESENTED, never silently approved.** If the decision is INCLUDE you MUST show the blocks in
+  chat: run `caption present <video>` and paste its output (`[01] 00:01.20–00:03.40 "..."`, ids and times stay
+  stable across edits), then stop. The user answers in their own words ("الأول تمام، غير التاني إلى ...");
+  only then `caption approve|revise ... --user-quote`. Approval is refused without a presentation receipt for
+  the current blocks and without the quote; INCLUDE keeps a blocker until the blocks were presented. Edits are
+  display-only: transcript and `caption_blocks.json` stay byte-identical, `public/captions.json` regenerates,
+  and only the moments whose time range holds the edited caption go stale.
+- **Studio is the user's visual review surface; chat is the approval surface.** After internal QA and
+  screenshots in chat, offer `videoedit studio review <video>` (add `--open` to open the browser, `--stop` to
+  end it). It starts Remotion Studio locally on the project's workspace and shared runtime, prints the URL, and
+  renders nothing, installs nothing and changes no review state. Watching it is NOT approval: the user's
+  feedback and approval come back in chat, and only their explicit words make USER_APPROVED. Internal model
+  visual QA never substitutes for them.
 - **Caption decision first.** Record INCLUDE / EXCLUDE / ASK_USER with a short reason via `caption-decision set`
   (`caption-decision recommend` gives a starting input from reference evidence). Undecided or unanswered
   ASK_USER blocks creative review from reaching zero blockers; INCLUDE needs built caption blocks.

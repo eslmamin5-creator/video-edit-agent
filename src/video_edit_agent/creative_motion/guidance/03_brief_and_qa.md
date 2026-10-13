@@ -55,8 +55,9 @@ request, the references, the spoken content and the target format. Record it wit
 set`. Consistent captions across the references are strong evidence for INCLUDE; conflicting or unclear evidence
 is ASK_USER (ask the user, then record their words with `--user-quote`). Do not force captions on every project and
 do not leave the question undecided: creative review cannot reach zero blockers while it is open. INCLUDE means
-`caption build`, chat review of the caption blocks, a transcript that is never edited, and rendering the displayed
-text. EXCLUDE means the reason is recorded and shown in status and review.
+`caption build`, then `caption present` so the blocks are SHOWN in chat (stable ids and timestamps) before
+anything is approved, a transcript that is never edited, and rendering the displayed text. Captions are never
+auto-approved; the user's own words approve or revise them. EXCLUDE means the reason is recorded and shown in status and review.
 
 ## 3. Creative treatment
 

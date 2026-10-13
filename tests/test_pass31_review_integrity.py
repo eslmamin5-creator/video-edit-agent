@@ -248,12 +248,12 @@ def test_caption_artifact_carries_the_displayed_text_and_follows_resets(tmp_path
     doc = json.loads(art.read_text(encoding="utf-8"))
     assert [c["text"] for c in doc["captions"]] == ["كلام واضح", "اتكلم بالمصري", "بره كل المشاهد"]
     blocks_before = (cdir / rv.CAPTION_BLOCKS_FILE).read_bytes()
-    rv.caption_action(cdir, "00:11", "revise", text="اتكلم بالمصري تمام")
+    hg.caption_action(cdir, "00:11", "revise", text="اتكلم بالمصري تمام")
     doc = json.loads(art.read_text(encoding="utf-8"))
     row = next(c for c in doc["captions"] if c["id"] == 2)
     assert row["text"] == "اتكلم بالمصري تمام" and row["verbatim"] == "اتكلم بالمصري" and row["edited"]
     assert tp.read_bytes() == transcript_before and (cdir / rv.CAPTION_BLOCKS_FILE).read_bytes() == blocks_before
-    rv.caption_action(cdir, "2", "reset")
+    hg.caption_action(cdir, "2", "reset")
     doc = json.loads(art.read_text(encoding="utf-8"))
     assert next(c for c in doc["captions"] if c["id"] == 2)["text"] == "اتكلم بالمصري"
     assert not any(c["edited"] for c in doc["captions"])
@@ -262,7 +262,7 @@ def test_caption_artifact_carries_the_displayed_text_and_follows_resets(tmp_path
 def test_stale_override_is_ignored_in_the_artifact(tmp_path):
     cdir, ws = _env(tmp_path)
     rv.build_caption_blocks(cdir, _transcript(ws))
-    rv.caption_action(cdir, "1", "revise", text="edit")
+    hg.caption_action(cdir, "1", "revise", text="edit")
     blocks = json.loads((cdir / rv.CAPTION_BLOCKS_FILE).read_text(encoding="utf-8"))
     blocks["blocks"][0]["text"] = "نص جديد"
     (cdir / rv.CAPTION_BLOCKS_FILE).write_text(json.dumps(blocks, ensure_ascii=False), encoding="utf-8")
@@ -283,13 +283,13 @@ def test_caption_edit_stales_only_the_moment_whose_range_it_is_in(tmp_path):
     _approve_all(cdir, ws)
     # building captions changes nothing that is displayed: nothing may go stale
     assert all(x.status == rv.APPROVED and not x.stale for x in _status(cdir, ws).values())
-    rv.caption_action(cdir, "00:12", "revise", text="جملة بتحسين العرض")  # inside mom-b (10..14)
+    hg.caption_action(cdir, "00:12", "revise", text="جملة بتحسين العرض")  # inside mom-b (10..14)
     v = _status(cdir, ws)
     assert v["mom-b"].status == rv.PENDING and v["mom-b"].stale and "captions in its range" in v["mom-b"].invalidated
     assert v["mom-a"].status == rv.APPROVED and not v["mom-a"].stale
     assert v["mom-c"].status == rv.APPROVED and not v["mom-c"].stale
     # a caption outside every moment's range changes none of them
-    rv.caption_action(cdir, "00:31", "revise", text="برا")
+    hg.caption_action(cdir, "00:31", "revise", text="برا")
     v = _status(cdir, ws)
     assert v["mom-a"].status == rv.APPROVED and v["mom-c"].status == rv.APPROVED
 
@@ -298,8 +298,8 @@ def test_reset_caption_restores_the_moment_when_nobody_looked_in_between(tmp_pat
     cdir, ws = _env(tmp_path)
     rv.build_caption_blocks(cdir, _transcript(ws))
     _approve_all(cdir, ws)
-    rv.caption_action(cdir, "2", "revise", text="تعديل")
-    rv.caption_action(cdir, "2", "reset")  # same displayed state as when it was approved
+    hg.caption_action(cdir, "2", "revise", text="تعديل")
+    hg.caption_action(cdir, "2", "reset")  # same displayed state as when it was approved
     v = _status(cdir, ws)
     assert v["mom-b"].status == rv.APPROVED and not v["mom-b"].stale
 
@@ -307,11 +307,11 @@ def test_reset_caption_restores_the_moment_when_nobody_looked_in_between(tmp_pat
 def test_preview_rendered_with_the_edit_is_current_and_reset_makes_it_stale(tmp_path):
     cdir, ws = _env(tmp_path)
     rv.build_caption_blocks(cdir, _transcript(ws))
-    rv.caption_action(cdir, "2", "revise", text="تعديل")
+    hg.caption_action(cdir, "2", "revise", text="تعديل")
     assert _status(cdir, ws)["mom-b"].stale
     _preview(cdir, ws, "mom-b")  # the targeted render includes the displayed edit
     assert not _status(cdir, ws)["mom-b"].stale
-    rv.caption_action(cdir, "2", "reset")
+    hg.caption_action(cdir, "2", "reset")
     assert _status(cdir, ws)["mom-b"].stale
 
 
@@ -366,7 +366,7 @@ def test_cli_caption_revise_writes_the_displayed_artifact(tmp_path):
     rv.build_caption_blocks(cdir, _transcript(ws))
     edit_dir = cdir.parent
     r = CliRunner()
-    res = r.invoke(app, ["caption", "revise", str(edit_dir), "00:12", "نص جديد"])
+    res = r.invoke(app, ["caption", "revise", str(edit_dir), "00:12", "نص جديد", "--user-quote", "ok (test user)"])
     assert res.exit_code == 0, res.output
     doc = json.loads((ws / "public" / rv.DISPLAYED_CAPTIONS_FILE).read_text(encoding="utf-8"))
     assert doc["captions"][1]["text"] == "نص جديد"

@@ -261,6 +261,73 @@ def install(
     console.print(f"Ready ({kind} runtime, toolchain {info['toolchain']}).")
 
 
+@app.command("relink")
+def relink(
+    video: Path = typer.Argument(..., exists=True),
+    apply: bool = typer.Option(False, "--apply", help="Do it. Without this the plan is only shown."),
+):
+    """Switch this workspace to the shared Remotion runtime (no download). The old node_modules stays recoverable."""
+    from video_edit_agent.creative_motion import shared_remotion
+
+    edit_dir, _ = _need_workspace(video)
+    cdir, ws = workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir)
+    plan = shared_remotion.plan_migration(ws, cdir)
+    console.print(f"toolchain  {plan.toolchain}")
+    console.print(f"workspace  node_modules is: {plan.previous}"
+                  + (f" (remotion {plan.local_version})" if plan.local_version else ""))
+    console.print(f"shared     remotion {plan.shared_version or 'not installed'}")
+    for p in plan.problems:
+        console.print(f"[red]problem   {p}[/red]")
+    if plan.previous == "shared":
+        console.print("Already using the shared runtime.")
+        return
+    if not plan.ok:
+        raise typer.Exit(code=1)
+    if not apply:
+        where = "moved to <creative>/_runtime_backup/node_modules" if plan.previous == "directory" else "unlinked (its folder stays)"
+        console.print(f"Plan: the current node_modules is {where}, then the shared runtime is linked. Re-run with --apply.")
+        return
+    try:
+        shared_remotion.migrate_workspace(ws, cdir)
+    except shared_remotion.SharedRuntimeError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    info = shared_remotion.record(cdir, ws)
+    console.print(f"Linked to the shared runtime (toolchain {info['toolchain']}, kind {info['kind']}). Nothing was deleted.")
+
+
+@app.command("review")
+def review(
+    video: Path = typer.Argument(..., exists=True),
+    port: int | None = typer.Option(None, "--port", help="Preferred local port (default 3000, else a free one)."),
+    open_browser: bool = typer.Option(False, "--open", help="Also open the page in your default browser."),
+    stop: bool = typer.Option(False, "--stop", help="Stop the Studio this project started."),
+):
+    """Start Remotion Studio for this project's composition so the user can watch it in a browser BEFORE rendering.
+
+    Starts a local server only: no render, no install, no change to any review or approval state."""
+    from video_edit_agent.creative_motion import studio_review
+
+    edit_dir, _ = _need_workspace(video)
+    cdir, ws = workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir)
+    if stop:
+        console.print("Stopped." if studio_review.stop(cdir) else "No Studio was running for this project.")
+        return
+    try:
+        session = studio_review.start(ws, cdir, temp=_temp_root(edit_dir), port=port)
+    except studio_review.StudioReviewError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"Remotion Studio {'is already running' if session.reused else 'is running'}: {session.url}")
+    console.print("  Play, scrub the timeline, look at motion, captions and transitions.")
+    console.print("  Watching this approves nothing: tell the agent what you think in chat.")
+    console.print("  Stop it with: videoedit studio review <video> --stop")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(session.url)
+
+
 def _current_hash(edit_dir: Path, manifest: dict, moment: dict) -> str:
     """The moment's dependency-scoped hash (its own sources, assets and the caption edits inside its range)."""
     return review_mod.moment_hash(

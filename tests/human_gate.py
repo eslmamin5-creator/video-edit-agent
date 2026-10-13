@@ -24,3 +24,12 @@ def user_full_approve(cdir, ws, sha, version=None):
 
 def decide_captions(cdir, decision="EXCLUDE"):
     return rv.set_caption_decision(cdir, decision, "test: no captions requested")
+
+
+def caption_action(cdir, ref, action, **kw):
+    """A caption action as the user's turn would produce it: shown first, then answered in their own words."""
+    if action in ("approve", "approve-all") and rv.captions_active(cdir):
+        rv.present_captions(cdir)
+    if action != "reset":
+        kw.setdefault("user_quote", QUOTE)
+    return rv.caption_action(cdir, ref, action, **kw)

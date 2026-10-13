@@ -5,7 +5,7 @@ They only read and write review state (see `creative_motion/review.py`); none of
 them starts a full render on its own.
 
   videoedit review summary|moments|moment|captions <video>
-  videoedit caption approve|revise|reset|approve-all|build <video> ...
+  videoedit caption build|present|approve|revise|reset|approve-all <video> ...
   videoedit moment present|approve|reject|reopen|note|remove|status <video> <ref> ...
   videoedit caption-decision show|set|recommend <video>
   videoedit full-review status|allow|revoke|render|present|approve <video>
@@ -172,6 +172,12 @@ def review_captions(video: Path = typer.Argument(..., exists=True)):
             _out(f"      source: \"{c.verbatim}\"")
 
 
+_QUOTE = typer.Option(
+    None, "--user-quote",
+    help="The user's own words for this decision, from a message they sent after seeing the item.",
+)
+
+
 # ---- captions ------------------------------------------------------------------------------------------------
 
 
@@ -188,23 +194,40 @@ def caption_build(video: Path = typer.Argument(..., exists=True)):
     _out(f"{len(blocks)} caption blocks created from the transcript (text kept verbatim).")
 
 
-@caption_app.command("approve")
-def caption_approve(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
-    """Approve a caption block by id or timestamp."""
+@caption_app.command("present")
+def caption_present(video: Path = typer.Argument(..., exists=True)):
+    """Show every caption block in chat (stable ids + timestamps) and record that they were presented. Then STOP:
+    the user's reply is the review."""
     _, cdir, _, _ = _ctx(video)
-    for c in _guard(lambda: rv.caption_action(cdir, ref, "approve")):
+    views = _guard(lambda: rv.present_captions(cdir))
+    for c in views:
+        flags = ("  (edited)" if c.edited else "") + ("  (low confidence)" if c.low_confidence else "")
+        _out(f"[{c.id:02d}] {rv.fmt_time(c.start)}–{rv.fmt_time(c.end)}")
+        _out(f'"{c.displayed}"{flags}')
+        _out()
+    _out("Presented. Wait for the user's wording review before approving or revising anything.")
+
+
+@caption_app.command("approve")
+def caption_approve(
+    video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), user_quote: str | None = _QUOTE,
+):
+    """Approve a caption block by id or timestamp (the user's decision: needs --user-quote and a presentation)."""
+    _, cdir, _, _ = _ctx(video)
+    for c in _guard(lambda: rv.caption_action(cdir, ref, "approve", user_quote=user_quote)):
         _caption_line(c)
 
 
 @caption_app.command("revise")
 def caption_revise(
     video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), text: str = typer.Argument(...),
+    user_quote: str | None = _QUOTE,
 ):
-    """Change the DISPLAYED text of a block (the verbatim transcript stays as it was)."""
+    """Change the DISPLAYED text of a block (the verbatim transcript stays as it was). Needs the user's words."""
     _, cdir, _, _ = _ctx(video)
-    for c in _guard(lambda: rv.caption_action(cdir, ref, "revise", text=text)):
+    for c in _guard(lambda: rv.caption_action(cdir, ref, "revise", text=text, user_quote=user_quote)):
         _caption_line(c)
-        _out(f"      source: \"{c.verbatim}\"")
+        _out(f'      source: "{c.verbatim}"')
 
 
 @caption_app.command("reset")
@@ -216,10 +239,10 @@ def caption_reset(video: Path = typer.Argument(..., exists=True), ref: str = typ
 
 
 @caption_app.command("approve-all")
-def caption_approve_all(video: Path = typer.Argument(..., exists=True)):
-    """Approve every caption block as displayed."""
+def caption_approve_all(video: Path = typer.Argument(..., exists=True), user_quote: str | None = _QUOTE):
+    """Approve every caption block as displayed (needs --user-quote and a presentation)."""
     _, cdir, _, _ = _ctx(video)
-    done = _guard(lambda: rv.caption_action(cdir, None, "approve-all"))
+    done = _guard(lambda: rv.caption_action(cdir, None, "approve-all", user_quote=user_quote))
     _out(f"{len(done)} caption blocks approved.")
 
 
@@ -231,10 +254,6 @@ def _moment_cmd(video: Path, ref: str, action: str, **kw) -> rv.MomentView:
     return _guard(lambda: rv.moment_action(cdir, ws, sha, ref, action, **kw))
 
 
-_QUOTE = typer.Option(
-    None, "--user-quote",
-    help="The user's own words for this decision, from a message they sent after seeing the item.",
-)
 
 
 @moment_app.command("present")

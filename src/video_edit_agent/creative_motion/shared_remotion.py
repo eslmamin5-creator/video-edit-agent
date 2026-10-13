@@ -143,6 +143,99 @@ def link_workspace(workspace: Path, tc: Toolchain, *, root: Path | None = None) 
     return "shared"
 
 
+BACKUP_NAME = "_runtime_backup"
+MIGRATION_FILE = "migration.json"
+
+
+@dataclass
+class MigrationPlan:
+    workspace: Path
+    toolchain: str
+    previous: str  # "directory" (a real local node_modules) | "link" (a link elsewhere) | "shared" | "none"
+    previous_target: str | None  # where a previous link pointed (it stays where it is)
+    local_version: str | None
+    shared_version: str | None
+    backup_dir: Path
+    problems: list[str]
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def _package_version(node_modules: Path, name: str) -> str | None:
+    try:
+        return json.loads((Path(node_modules) / name / "package.json").read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def plan_migration(workspace: Path, creative_dir: Path, *, root: Path | None = None) -> MigrationPlan:
+    """What switching a workspace to the shared runtime would do, and whether it is safe. Changes nothing."""
+    ws = Path(workspace)
+    tc = toolchain_for(ws)
+    nm = ws / "node_modules"
+    problems: list[str] = []
+    kind = link_kind(ws)
+    previous, target = "none", None
+    if kind == "shared":
+        previous = "shared"
+    elif kind == "local":
+        if nm.is_symlink() or _is_junction(nm):
+            previous = "link"
+            try:
+                target = str(nm.resolve())
+            except OSError:
+                target = None
+        else:
+            previous = "directory"
+    shared_nm = node_modules_of(tc, root=root)
+    if not (ws / "package.json").is_file():
+        problems.append("The workspace has no package.json.")
+    if not is_installed(tc, root=root):
+        problems.append("The shared runtime for this toolchain is not installed (nothing is downloaded here).")
+    local_v = _package_version(nm, "remotion") if previous in ("directory", "link") else None
+    shared_v = _package_version(shared_nm, "remotion")
+    if local_v and shared_v and local_v.split(".")[0] != shared_v.split(".")[0]:
+        problems.append(f"Remotion major version differs (workspace has {local_v}, shared runtime has {shared_v}).")
+    backup = Path(creative_dir) / BACKUP_NAME
+    if previous == "directory" and (backup / "node_modules").exists():
+        problems.append("A previous backup already exists; it is never overwritten.")
+    return MigrationPlan(ws, tc.version, previous, target, local_v, shared_v, backup, problems)
+
+
+def migrate_workspace(workspace: Path, creative_dir: Path, *, root: Path | None = None) -> MigrationPlan:
+    """Points the workspace at the shared runtime, keeping whatever it had recoverable.
+
+    - a real local node_modules folder is MOVED (same volume: an instant rename, no copy, nothing deleted) to
+      `<creative>/_runtime_backup/node_modules`; moving it back restores the project exactly;
+    - a link to somewhere else (a project's own backup) is only unlinked; the folder it pointed at is untouched.
+    Raises SharedRuntimeError when the plan has problems. Never installs or downloads."""
+    plan = plan_migration(workspace, creative_dir, root=root)
+    if not plan.ok:
+        raise SharedRuntimeError("; ".join(plan.problems))
+    ws = Path(workspace)
+    nm = ws / "node_modules"
+    if plan.previous == "shared":
+        return plan
+    tc = toolchain_for(ws)
+    if plan.previous in ("directory", "link"):
+        plan.backup_dir.mkdir(parents=True, exist_ok=True)
+        note = {"previous": plan.previous, "previous_target": plan.previous_target, "remotion": plan.local_version,
+                "toolchain": plan.toolchain,
+                "restore": "remove the node_modules link in the workspace, then move this folder back"
+                if plan.previous == "directory" else "recreate the link to previous_target"}
+        (plan.backup_dir / MIGRATION_FILE).write_text(json.dumps(note, indent=2), encoding="utf-8")
+        if plan.previous == "directory":
+            os.rename(nm, plan.backup_dir / "node_modules")
+        elif nm.is_symlink():
+            nm.unlink()
+        else:
+            os.rmdir(nm)  # a junction: removing the link never touches its target
+    link_workspace(ws, tc, root=root)
+    return plan
+
+
 def install(
     tc: Toolchain, *, approved: bool, timeout: float = 1800, root: Path | None = None, npm_cmd: str | None = None,
 ) -> Path:
@@ -195,6 +288,7 @@ def record(creative_dir: Path, workspace: Path) -> dict:
 
 
 __all__ = [
+    "MigrationPlan",
     "SharedRuntimeError",
     "Toolchain",
     "describe",
@@ -202,7 +296,9 @@ __all__ = [
     "is_installed",
     "link_kind",
     "link_workspace",
+    "migrate_workspace",
     "node_modules_of",
+    "plan_migration",
     "read_package",
     "record",
     "runtime_dir",

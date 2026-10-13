@@ -200,7 +200,7 @@ def test_captions_not_active_means_nothing_is_invented(tmp_path):
     assert not rv.captions_active(cdir)
     assert rv.caption_views(cdir) == []
     with pytest.raises(rv.ReviewError):
-        rv.caption_action(cdir, "1", "approve")
+        hg.caption_action(cdir, "1", "approve")
     assert rv.summary(cdir, ws, SHA).captions is None
 
 
@@ -210,12 +210,12 @@ def test_caption_override_never_touches_the_transcript_and_reset_restores(tmp_pa
     before = tp.read_bytes()
     rv.build_caption_blocks(cdir, tp)
     blocks_before = (cdir / rv.CAPTION_BLOCKS_FILE).read_bytes()
-    c = rv.caption_action(cdir, "1", "revise", text="نص معدل")[0]
+    c = hg.caption_action(cdir, "1", "revise", text="نص معدل")[0]
     assert c.displayed == "نص معدل" and c.verbatim == "كلام واضح" and c.edited and c.status == rv.APPROVED
     assert tp.read_bytes() == before and (cdir / rv.CAPTION_BLOCKS_FILE).read_bytes() == blocks_before
     # persists across a fresh load
     assert rv.displayed_captions(cdir)[0]["text"] == "نص معدل"
-    assert rv.caption_action(cdir, "1", "reset")[0].displayed == "كلام واضح"
+    assert hg.caption_action(cdir, "1", "reset")[0].displayed == "كلام واضح"
     assert rv.caption_views(cdir)[0].edited is False and rv.caption_views(cdir)[0].status == rv.PENDING
 
 
@@ -223,7 +223,7 @@ def test_override_ignored_when_the_source_text_changed(tmp_path):
     cdir, ws = _env(tmp_path)
     tp = _transcript(ws)
     rv.build_caption_blocks(cdir, tp)
-    rv.caption_action(cdir, "1", "revise", text="edit")
+    hg.caption_action(cdir, "1", "revise", text="edit")
     blocks = json.loads((cdir / rv.CAPTION_BLOCKS_FILE).read_text(encoding="utf-8"))
     blocks["blocks"][0]["text"] = "كلام مختلف"
     (cdir / rv.CAPTION_BLOCKS_FILE).write_text(json.dumps(blocks, ensure_ascii=False), encoding="utf-8")
@@ -240,8 +240,8 @@ def test_caption_timestamp_lookup_and_status_actions(tmp_path):
     assert rv.resolve_caption(views, "00:24.5").id == 2  # within the near window
     with pytest.raises(rv.ReviewError):
         rv.resolve_caption(views, "00:50")
-    assert rv.caption_action(cdir, "00:23", "approve")[0].status == rv.APPROVED
-    done = rv.caption_action(cdir, None, "approve-all")
+    assert hg.caption_action(cdir, "00:23", "approve")[0].status == rv.APPROVED
+    done = hg.caption_action(cdir, None, "approve-all")
     assert len(done) == 3 and all(c.status == rv.APPROVED for c in rv.caption_views(cdir))
 
 
@@ -252,7 +252,7 @@ def test_low_confidence_only_where_known(tmp_path):
     assert low == {1: False, 2: True, 3: False}  # no confidences -> not marked
     s = rv.summary(cdir, ws, SHA)
     assert any("caption 2" in b for b in s.blockers)
-    rv.caption_action(cdir, "2", "approve")
+    hg.caption_action(cdir, "2", "approve")
     assert not any("caption" in b for b in rv.summary(cdir, ws, SHA).blockers)
 
 

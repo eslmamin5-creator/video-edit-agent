@@ -100,6 +100,7 @@ def _state(creative_dir: Path) -> dict:
     s.setdefault("moments", {})
     s.setdefault("removed", [])
     s.setdefault("full", {"permission": None, "versions": [], "final": None})
+    s.setdefault("captions", {"presented": None})
     return s
 
 
@@ -524,7 +525,8 @@ def caption_views(creative_dir: Path) -> list[CaptionView]:
         out.append(CaptionView(
             id=int(b["id"]), start=float(b["start"]), end=float(b["end"]), verbatim=b["text"],
             displayed=o["text"] if valid and o.get("text") else b["text"],
-            status=APPROVED if o and o.get("approved") and (valid or not o.get("text")) else PENDING,
+            status=APPROVED if o and o.get("approved") and (o.get("approval") or {}).get("quote")
+            and (valid or not o.get("text")) else PENDING,
             edited=valid and bool(o.get("text")), low_confidence=mc is not None and mc < LOW_CONFIDENCE,
             override_stale=bool(o) and not valid and bool(o.get("text")),
         ))
@@ -545,30 +547,71 @@ def resolve_caption(views: list[CaptionView], ref: str) -> CaptionView:
     return _nearest(views, t, "caption block")
 
 
-def caption_action(creative_dir: Path, ref: str | None, action: str, *, text: str | None = None) -> list[CaptionView]:
-    """approve | revise | reset | approve-all. Display-only: `caption_blocks.json` and the transcript are untouched."""
+def caption_set_hash(creative_dir: Path) -> str:
+    """Identity of the caption blocks a user was shown: ids, times and the verbatim text. Rebuilding the blocks
+    from a changed transcript changes it; a display edit does not."""
+    blocks = _read(Path(creative_dir) / CAPTION_BLOCKS_FILE, {}).get("blocks", [])
+    h = hashlib.sha256()
+    for b in blocks:
+        h.update(f"{b['id']}|{b['start']}|{b['end']}|{b['text']}\n".encode())
+    return h.hexdigest()[:16]
+
+
+def present_captions(creative_dir: Path) -> list[CaptionView]:
+    """Records that the caption blocks, as they are now, were put in front of the user (in chat, with ids and
+    timestamps). Approving captions needs this receipt; the user's reply is what approves, never the receipt."""
     cdir = Path(creative_dir)
     if not captions_active(cdir):
         raise ReviewError("Captions are not active for this project (no caption blocks exist).")
+    st = _state(cdir)
+    st["captions"]["presented"] = {"at": _now(), "hash": caption_set_hash(cdir)}
+    _save(cdir, st)
+    return caption_views(cdir)
+
+
+def captions_presented(creative_dir: Path) -> bool:
+    pres = (_state(creative_dir).get("captions") or {}).get("presented")
+    return bool(pres) and pres.get("hash") == caption_set_hash(creative_dir)
+
+
+def caption_action(
+    creative_dir: Path, ref: str | None, action: str, *, text: str | None = None, user_quote: str | None = None,
+) -> list[CaptionView]:
+    """approve | revise | reset | approve-all. Display-only: `caption_blocks.json` and the transcript are untouched.
+
+    `approve` / `approve-all` need the user's quote AND a presentation receipt for the current blocks; `revise`
+    (the user dictates the displayed wording) needs the quote. `reset` only drops a display edit."""
+    cdir = Path(creative_dir)
+    if not captions_active(cdir):
+        raise ReviewError("Captions are not active for this project (no caption blocks exist).")
+    quote = ""
+    if action in ("approve", "approve-all", "revise"):
+        quote = _need_quote(user_quote, f"Caption {action}")
+    if action in ("approve", "approve-all") and not captions_presented(cdir):
+        raise ReviewError(
+            "The caption blocks were not presented to the user yet: show them in chat (`caption present`), stop, "
+            "and wait for the user's wording review before recording an approval."
+        )
     views = caption_views(cdir)
     store = _read(cdir / CAPTION_OVERRIDES_FILE, {"version": 1, "overrides": {}})
     ov = store.setdefault("overrides", {})
+    prov = {"actor": "user", "quote": quote, "at": _now()}
     if action == "approve-all":
         for v in views:
             o = ov.setdefault(str(v.id), {"verbatim": v.verbatim, "text": None})
-            o["approved"] = True
-            o["updated"] = _now()
+            o["approved"], o["approval"] = True, dict(prov)
+            o["updated"] = prov["at"]
         touched = views
     else:
         v = resolve_caption(views, str(ref))
         o = ov.setdefault(str(v.id), {"verbatim": v.verbatim, "text": None})
         if action == "approve":
-            o["approved"], o["updated"] = True, _now()
+            o["approved"], o["approval"], o["updated"] = True, prov, prov["at"]
         elif action == "revise":
             if not (text or "").strip():
                 raise ReviewError("The replacement caption text is empty.")
-            o.update({"verbatim": v.verbatim, "text": text.strip(), "approved": True, "updated": _now(),
-                      "start": v.start, "end": v.end})
+            o.update({"verbatim": v.verbatim, "text": text.strip(), "approved": True, "approval": prov,
+                      "updated": prov["at"], "start": v.start, "end": v.end})
         elif action == "reset":
             ov.pop(str(v.id), None)
         else:
@@ -727,6 +770,8 @@ def summary(creative_dir: Path, workspace: Path, clean_sha: str) -> Summary:
         blockers.append("caption decision is waiting for the user's answer")
     elif cdec["decision"] == INCLUDE and caps is None:
         blockers.append("captions are decided INCLUDE but the caption blocks are not built yet")
+    if cdec is not None and cdec["decision"] == INCLUDE and caps is not None and not captions_presented(creative_dir):
+        blockers.append("captions are decided INCLUDE but were not presented to the user for wording review")
     for c in caps or []:
         if c.status != APPROVED and c.low_confidence:
             blockers.append(f"caption {c.id} ({fmt_time(c.start)}): low confidence, not yet reviewed")
