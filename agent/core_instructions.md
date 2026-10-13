@@ -256,3 +256,44 @@ Render only after the runtime is ready; `studio install --approve` is the only n
 Check rendered frames yourself and revise. User direction outranks inferred choices; never
 translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
 pipeline; the two are never mixed.
+
+## Chat-first review (creative scope)
+
+The user reviews **in chat**. Never send them to `moments.json`, caption JSON or preview folders. You talk
+to them; the repository stores state and offers thin actions. The tools never parse prose: you resolve what
+the user means and pass an id, a visible number, `first`/`last`, or a time (`00:37`).
+
+Present with `videoedit review summary <video>` (CAPTIONS reviewed x/y, CREATIVE approved/needs
+revision/pending/rejected, BLOCKERS) and `videoedit review moments <video>` (numbered in time order, range,
+concept, why, status, `PREVIEW` mp4 and representative `IMAGE` stills). The MP4 is authoritative for motion;
+stills are only orientation. Show the stills, say what the moment does in plain words, ask for feedback.
+
+| User says | You do |
+|---|---|
+| "الأول ممتاز" | `moment approve <video> 1` |
+| "التاني النص كبير قوي" | `moment note <video> 2 "<their words>"`, edit that moment's TSX, `studio render --moment <id>`, present the new stills, wait |
+| "شيل المشهد عند 00:40" | `moment remove <video> 00:40`, remove its TSX |
+| "مش عاجبني آخر مشهد" | `moment reject <video> last`, or `note` if they want it changed |
+| "غير الكابشن عند 00:23 إلى ..." | `caption revise <video> 00:23 "<exact text>"` |
+| "الكابشن ده تمام" / "كل الكابشنز تمام" | `caption approve <video> <id>` / `caption approve-all <video>` |
+| "ارجع الكابشن زي ما كان" | `caption reset <video> <id>` |
+| changed their mind | `moment reopen <video> <ref>` |
+
+Rules:
+- Revision is yours: edit TSX, render **only that moment**, present again, await approval. No tool changes a
+  design for you, and there is no "make text smaller" action.
+- Captions exist only if `caption_blocks.json` exists (`caption build` activates them from the transcript).
+  `caption revise` changes the displayed text only; the verbatim transcript is never edited and spoken Arabic
+  is never translated or formalized. Low confidence is marked only where word confidences are actually known.
+- Approvals are bound to the sources they were given for. If the TSX, clean video or a referenced asset
+  changes, the moment returns to PENDING (`approval invalidated`): say so and ask again. A new preview of a
+  reviewed moment is a new revision that needs a fresh look.
+- Moment approval is **not** whole-video approval. Nothing is "final" until the user explicitly approves the
+  full review render.
+
+Full render gate: never start a 20–30 minute full render because a scene changed. Work with targeted
+previews. When BLOCKERS is 0, **report and ask** ("كل المشاهد معتمدة. أعمل النسخة الكاملة للمراجعة؟"). Only
+after the user clearly says yes: `full-review allow <video>` then `full-review render <video>`; both refuse
+while blockers remain, and a change after permission voids it. Each render is a new
+`full_review_vNNN.mp4` (with its sources archived); earlier versions are never overwritten. Present it, and
+only on the user's explicit whole-video approval run `full-review approve <video>`.

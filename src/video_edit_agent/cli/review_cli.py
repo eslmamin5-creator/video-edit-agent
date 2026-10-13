@@ -1,0 +1,368 @@
+"""Chat-first review commands for the direct-Remotion creative path.
+
+The model talks to the user and calls these with ids / ordinals / timestamps it resolved from the conversation.
+They only read and write review state (see `creative_motion/review.py`); none of them parse prose, and none of
+them starts a full render on its own.
+
+  videoedit review summary|moments|moment|captions <video>
+  videoedit caption approve|revise|reset|approve-all|build <video> ...
+  videoedit moment approve|reject|reopen|note|remove|status <video> <ref> ...
+  videoedit full-review status|allow|revoke|render|approve <video>
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import typer
+from rich.console import Console
+
+from video_edit_agent.core.project import ProjectPaths
+from video_edit_agent.creative_motion import review as rv
+from video_edit_agent.creative_motion import workspace
+
+review_app = typer.Typer(help="Review state in chat: summary, captions, creative moments.")
+caption_app = typer.Typer(help="Caption review actions (display text only; the transcript is never edited).")
+moment_app = typer.Typer(help="Creative moment review actions.")
+full_app = typer.Typer(help="The explicit full-review gate and revisioned full renders.")
+console = Console(highlight=False, soft_wrap=True)
+
+
+def _out(text: str = "") -> None:
+    console.print(text, markup=False)
+
+
+def _ctx(video: Path) -> tuple[Path, Path, Path, str]:
+    p = Path(video)
+    edit_dir = p if p.is_dir() else ProjectPaths.for_source(p).edit_dir
+    manifest = workspace.load_manifest(edit_dir)
+    if manifest is None:
+        console.print(f"[red]No creative workspace yet. Run: videoedit studio init {video}[/red]")
+        raise typer.Exit(code=1)
+    return edit_dir, workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir), manifest["clean"]["sha"]
+
+
+def _guard(fn):
+    try:
+        return fn()
+    except rv.ReviewError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+def _moment_block(cdir: Path, v: rv.MomentView, *, frames: bool = True) -> None:
+    flags = []
+    if v.stale and v.has_preview:
+        flags.append("STALE preview")
+    if v.invalidated:
+        flags.append("approval invalidated")
+    _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.status}  r{v.revision}"
+         + (f"  ({'; '.join(flags)})" if flags else ""))
+    if v.concept:
+        _out(f"    concept: {v.concept}")
+    if v.why:
+        _out(f"    why: {v.why}")
+    if v.invalidated:
+        _out(f"    note: {v.invalidated}")
+    if v.note:
+        _out(f"    user note: {v.note}")
+    if v.has_preview:
+        _out(f"    PREVIEW {cdir / v.preview}")
+        if frames:
+            try:
+                for rel in rv.review_frames(cdir, v):
+                    _out(f"    IMAGE {cdir / rel}")
+            except (OSError, RuntimeError, ValueError) as exc:  # stills are a convenience; the MP4 is authoritative
+                _out(f"    (could not extract review frames: {exc})")
+    else:
+        _out("    (no preview rendered yet)")
+
+
+def _print_summary(s: rv.Summary) -> None:
+    if s.captions is None:
+        _out("CAPTIONS: not active")
+    else:
+        done = sum(1 for c in s.captions if c.status == rv.APPROVED)
+        low = sum(1 for c in s.captions if c.low_confidence and c.status != rv.APPROVED)
+        _out(f"CAPTIONS: reviewed {done}/{len(s.captions)} | pending {len(s.captions) - done} | "
+             f"low confidence pending {low}")
+    c = s.counts()
+    _out(f"CREATIVE: approved {c[rv.APPROVED]} | needs revision {c[rv.NEEDS_REVISION]} | "
+         f"pending {c[rv.PENDING]} | rejected {c[rv.REJECTED]}")
+    _out(f"BLOCKERS: {len(s.blockers)}")
+    for b in s.blockers:
+        _out(f"  - {b}")
+
+
+@review_app.command("summary")
+def review_summary(video: Path = typer.Argument(..., exists=True)):
+    """One concise view: captions reviewed, creative moment states, blocker count."""
+    _, cdir, ws, sha = _ctx(video)
+    _print_summary(rv.summary(cdir, ws, sha))
+    full = rv.full_state(cdir)
+    if full.get("final"):
+        _out(f"FULL REVIEW: v{int(full['final']['version']):03d} approved as the whole video")
+    elif full.get("versions"):
+        _out(f"FULL REVIEW: v{int(full['versions'][-1]['version']):03d} rendered, whole-video approval pending")
+    else:
+        _out("FULL REVIEW: not rendered")
+
+
+@review_app.command("moments")
+def review_moments(
+    video: Path = typer.Argument(..., exists=True),
+    no_frames: bool = typer.Option(False, "--no-frames", help="Skip representative stills."),
+):
+    """Every moment, numbered in time order, with its range, concept, status, preview and stills."""
+    _, cdir, ws, sha = _ctx(video)
+    views = rv.sync(cdir, ws, sha)
+    if not views:
+        _out("No creative moments are registered yet.")
+        return
+    pending = sum(1 for v in views if v.status != rv.APPROVED)
+    _out(f"{len(views)} moments ({pending} not approved)")
+    for v in views:
+        _moment_block(cdir, v, frames=not no_frames)
+
+
+@review_app.command("moment")
+def review_moment(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """One moment by id, number, first/last or time (00:37)."""
+    _, cdir, ws, sha = _ctx(video)
+    view = _guard(lambda: rv.resolve_moment(rv.sync(cdir, ws, sha), ref))
+    _moment_block(cdir, view)
+
+
+@review_app.command("captions")
+def review_captions(video: Path = typer.Argument(..., exists=True)):
+    """The displayed caption blocks with stable ids. Prints nothing invented when captions are not active."""
+    _, cdir, _, _ = _ctx(video)
+    if not rv.captions_active(cdir):
+        _out("Captions are not active for this project.")
+        return
+    for c in rv.caption_views(cdir):
+        tags = [c.status.lower()]
+        if c.edited:
+            tags.append("edited")
+        if c.override_stale:
+            tags.append("edit stale: source text changed")
+        low = "  confidence: low" if c.low_confidence else ""
+        _out(f"[{c.id}] {rv.fmt_time(c.start)}–{rv.fmt_time(c.end)} \"{c.displayed}\"{low}  ({', '.join(tags)})")
+        if c.edited:
+            _out(f"      source: \"{c.verbatim}\"")
+
+
+# ---- captions ------------------------------------------------------------------------------------------------
+
+
+def _caption_line(c: rv.CaptionView) -> None:
+    _out(f"[{c.id}] {rv.fmt_time(c.start)}–{rv.fmt_time(c.end)} \"{c.displayed}\"  {c.status}"
+         + ("  edited" if c.edited else ""))
+
+
+@caption_app.command("build")
+def caption_build(video: Path = typer.Argument(..., exists=True)):
+    """Activate captions: verbatim blocks from the clean-timeline transcript, with stable ids."""
+    _, cdir, ws, _ = _ctx(video)
+    blocks = rv.build_caption_blocks(cdir, ws / "public" / "transcript.json")
+    _out(f"{len(blocks)} caption blocks created from the transcript (text kept verbatim).")
+
+
+@caption_app.command("approve")
+def caption_approve(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Approve a caption block by id or timestamp."""
+    _, cdir, _, _ = _ctx(video)
+    for c in _guard(lambda: rv.caption_action(cdir, ref, "approve")):
+        _caption_line(c)
+
+
+@caption_app.command("revise")
+def caption_revise(
+    video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), text: str = typer.Argument(...),
+):
+    """Change the DISPLAYED text of a block (the verbatim transcript stays as it was)."""
+    _, cdir, _, _ = _ctx(video)
+    for c in _guard(lambda: rv.caption_action(cdir, ref, "revise", text=text)):
+        _caption_line(c)
+        _out(f"      source: \"{c.verbatim}\"")
+
+
+@caption_app.command("reset")
+def caption_reset(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Drop the display edit of a block and return it to the verbatim text."""
+    _, cdir, _, _ = _ctx(video)
+    for c in _guard(lambda: rv.caption_action(cdir, ref, "reset")):
+        _caption_line(c)
+
+
+@caption_app.command("approve-all")
+def caption_approve_all(video: Path = typer.Argument(..., exists=True)):
+    """Approve every caption block as displayed."""
+    _, cdir, _, _ = _ctx(video)
+    done = _guard(lambda: rv.caption_action(cdir, None, "approve-all"))
+    _out(f"{len(done)} caption blocks approved.")
+
+
+# ---- moments -------------------------------------------------------------------------------------------------
+
+
+def _moment_cmd(video: Path, ref: str, action: str, **kw) -> rv.MomentView:
+    _, cdir, ws, sha = _ctx(video)
+    return _guard(lambda: rv.moment_action(cdir, ws, sha, ref, action, **kw))
+
+
+@moment_app.command("approve")
+def moment_approve(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Approve a moment (id, number, first/last or time). Needs a current preview."""
+    v = _moment_cmd(video, ref, "approve")
+    _out(f"Moment {v.id} approved (r{v.revision}).")
+
+
+@moment_app.command("reject")
+def moment_reject(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Reject a moment's design. It stays a blocker until it is redone (reopen) or removed."""
+    v = _moment_cmd(video, ref, "reject")
+    _out(f"Moment {v.id} rejected.")
+
+
+@moment_app.command("reopen")
+def moment_reopen(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Put a moment back to PENDING (keeps its note)."""
+    v = _moment_cmd(video, ref, "reopen")
+    _out(f"Moment {v.id} reopened: {v.status}.")
+
+
+@moment_app.command("note")
+def moment_note(
+    video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...), text: str = typer.Argument(...),
+    keep_status: bool = typer.Option(False, "--keep-status", help="Record the note without marking NEEDS_REVISION."),
+):
+    """Record the user's feedback verbatim; marks the moment NEEDS_REVISION unless --keep-status."""
+    v = _moment_cmd(video, ref, "note", note=text, keep_status=keep_status)
+    _out(f"Moment {v.id}: {v.status}. Note kept: {v.note}")
+
+
+@moment_app.command("remove")
+def moment_remove(video: Path = typer.Argument(..., exists=True), ref: str = typer.Argument(...)):
+    """Take a moment out of the registry (the model removes its TSX; the removal is recorded)."""
+    v = _moment_cmd(video, ref, "remove")
+    _out(f"Moment {v.id} ({rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}) removed from the registry. "
+         "Remove its composition from src/ too.")
+
+
+@moment_app.command("status")
+def moment_status(video: Path = typer.Argument(..., exists=True)):
+    """Compact status of every moment."""
+    _, cdir, ws, sha = _ctx(video)
+    for v in rv.sync(cdir, ws, sha):
+        _out(f"[{v.ordinal}] {v.id}  {rv.fmt_time(v.start)}–{rv.fmt_time(v.end)}  {v.status}  r{v.revision}"
+             + ("  STALE" if v.stale and v.has_preview else "") + (f"  note: {v.note}" if v.note else ""))
+
+
+# ---- full review -----------------------------------------------------------------------------------------------
+
+
+@full_app.command("status")
+def full_status(video: Path = typer.Argument(..., exists=True)):
+    """Blockers, permission state and the versions rendered so far."""
+    _, cdir, ws, sha = _ctx(video)
+    s = rv.summary(cdir, ws, sha)
+    full = rv.full_state(cdir)
+    _out(f"BLOCKERS: {len(s.blockers)}")
+    for b in s.blockers:
+        _out(f"  - {b}")
+    perm = full.get("permission")
+    _out("PERMISSION: " + (f"granted {perm['granted_at']}" if perm else "not granted"))
+    for r in full.get("versions", []):
+        _out(f"v{int(r['version']):03d}  {r['file']}  {r.get('duration_s')}s  "
+             f"{'APPROVED' if r.get('approved') else 'not approved'}")
+    if not full.get("versions"):
+        _out("No full review render yet.")
+
+
+@full_app.command("allow")
+def full_allow(video: Path = typer.Argument(..., exists=True)):
+    """Record the user's explicit permission for ONE full review render. Refused while blockers remain."""
+    _, cdir, ws, sha = _ctx(video)
+    _guard(lambda: rv.grant_full_review(cdir, ws, sha))
+    _out("Permission recorded for one full review render. Run: videoedit full-review render")
+
+
+@full_app.command("revoke")
+def full_revoke(video: Path = typer.Argument(..., exists=True)):
+    """Withdraw the recorded permission."""
+    _, cdir, _, _ = _ctx(video)
+    rv.revoke_full_review(cdir)
+    _out("Permission withdrawn.")
+
+
+@full_app.command("render")
+def full_render(
+    video: Path = typer.Argument(..., exists=True),
+    half_size: bool = typer.Option(False, "--half-size", help="Half-size render instead of full resolution."),
+):
+    """Render the complete review as full_review_vNNN.mp4. Needs zero blockers AND recorded permission."""
+    from video_edit_agent.cli.studio import _temp_root
+    from video_edit_agent.core.media import probe
+    from video_edit_agent.creative_motion import audio_check, tools
+    from video_edit_agent.creative_motion import runtime as runtime_mod
+
+    edit_dir, cdir, ws, sha = _ctx(video)
+    _guard(lambda: rv.require_full_review_permission(cdir, ws, sha))
+    version = rv.next_full_version(cdir)
+    out = cdir / "previews" / f"{rv.FULL_PREFIX}{version:03d}.mp4"
+    if out.exists():
+        console.print(f"[red]{out.name} already exists; full reviews are never overwritten.[/red]")
+        raise typer.Exit(code=1)
+    temp = _temp_root(edit_dir)
+    try:
+        tools.render(ws, out, preview=half_size, temp=temp,
+                     on_warning=lambda w: console.print(f"[yellow]{w}[/yellow]"))
+    except runtime_mod.StudioUnavailable as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    problems: list[str] = []
+    try:
+        audio = audio_check.check_render_audio(
+            out, ws / "public" / "clean.mp4", allow_silent=audio_check.is_intentionally_silent(cdir),
+        )
+        problems += audio.problems
+    except (RuntimeError, ValueError) as exc:
+        problems.append(f"audio could not be verified: {exc}")
+        audio = None
+    meta = rv._read(ws / "public" / "meta.json", {})
+    expected = (meta["durationInFrames"] / meta["fps"]) if meta.get("fps") and meta.get("durationInFrames") else None
+    got = probe(out).duration
+    if expected and abs(got - expected) > max(0.5, expected * 0.05):
+        problems.append(f"duration {got:.1f}s differs from the expected {expected:.1f}s")
+    if problems:
+        for p in problems:
+            console.print(f"[bold red]{p}[/bold red]")
+        console.print(f"[red]{out.name} was not recorded as a review version; permission is kept.[/red]")
+        raise typer.Exit(code=1)
+    rec = rv.record_full_review(
+        cdir, ws, sha, version=version, rel_path=out.relative_to(cdir).as_posix(), duration_s=round(got, 2),
+        audio=audio.as_dict() if audio else {}, expected_duration_s=round(expected, 2) if expected else None,
+    )
+    _out(f"Full review v{version:03d}: {out}")
+    _out(f"duration {got:.1f}s | audio ok | sources archived at {cdir / rec['sources_archive']}")
+    _out("This is a review render, not final: whole-video approval is a separate step.")
+
+
+@full_app.command("approve")
+def full_approve(
+    video: Path = typer.Argument(..., exists=True),
+    version: int | None = typer.Option(None, "--version", help="Default: the latest."),
+):
+    """Whole-video approval of a full review render; exports it to the project's final output."""
+    _, cdir, ws, sha = _ctx(video)
+    rec = _guard(lambda: rv.approve_full_review(cdir, ws, sha, version))
+    paths = ProjectPaths.for_source(Path(video)) if not Path(video).is_dir() else None
+    _out(f"Full review v{int(rec['version']):03d} approved as the whole video.")
+    if paths is not None:
+        paths.final_mp4.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cdir / rec["file"], paths.final_mp4)
+        _out(f"Exported to {paths.final_mp4}")
+
+
+__all__ = ["caption_app", "full_app", "moment_app", "review_app"]

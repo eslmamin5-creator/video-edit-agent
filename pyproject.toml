@@ -92,3 +92,4 @@ target-version = "py310"
 "src/video_edit_agent/cli/main.py" = ["B008"]
 "src/video_edit_agent/cli/config.py" = ["B008"]
 "src/video_edit_agent/cli/studio.py" = ["B008"]
+"src/video_edit_agent/cli/review_cli.py" = ["B008"]
