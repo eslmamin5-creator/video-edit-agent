@@ -374,13 +374,17 @@ def matte(
     start: float = typer.Option(..., "--start"),
     end: float = typer.Option(..., "--end"),
     name: str = typer.Option("subject", "--name"),
+    width: int = typer.Option(
+        tools.MATTE_DEFAULT_WIDTH, "--width",
+        help="Cutout pixel width (0 = full canvas). Smaller is much faster; Remotion scales it to the canvas.",
+    ),
 ):
     """Cut the speaker out of the clean video (alpha WebM in public/matte/) for use as a layer in your TSX."""
     edit_dir, _ = _need_workspace(video)
     ws = workspace.workspace_dir(edit_dir)
     try:
         res = tools.make_matte(ws, ws / "public" / "clean.mp4", ProjectPaths.for_source(Path(video)).cache_dir,
-                               start=start, end=end, name=name)
+                               start=start, end=end, name=name, width=width or None)
     except (runtime_mod.StudioUnavailable, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc

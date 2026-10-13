@@ -114,11 +114,28 @@ class MatteResult:
     public_name: str  # what to pass to staticFile()
 
 
+MATTE_DEFAULT_WIDTH = 1080
+
+
+def _matte_size(canvas_w: int, canvas_h: int, width: int | None) -> tuple[int, int]:
+    """Cutout pixel size: `width` wide at the canvas aspect (even dims), never above the canvas."""
+    if not width or width >= canvas_w:
+        return canvas_w, canvas_h
+    w = max(2, int(width) // 2 * 2)
+    h = max(2, round(canvas_h * w / canvas_w) // 2 * 2)
+    return w, h
+
+
 def make_matte(
     workspace: Path, clean_video: Path, cache_dir: Path, *, start: float, end: float, name: str,
+    width: int | None = MATTE_DEFAULT_WIDTH,
 ) -> MatteResult:
     """Subject cutout (alpha WebM) of the clean video between start..end, staged under public/matte/.
-    It is a primitive: where the cutout goes in the layer stack is the model's decision in TSX."""
+    It is a primitive: where the cutout goes in the layer stack is the model's decision in TSX.
+
+    `width` is the cutout's pixel width (height follows the canvas aspect). Edge refinement costs
+    roughly with pixel count, so the default is a practical creative size; Remotion scales the layer
+    to the canvas. Pass `None` for full canvas resolution. An identical request is reused, not redone."""
     from video_edit_agent.core.media import run
     from video_edit_agent.subject import detect
     from video_edit_agent.subject.compositor import render_subject_cutout
@@ -131,15 +148,25 @@ def make_matte(
     if end <= start:
         raise ValueError("matte range is empty")
     meta = _meta(workspace)
-    cut = render_subject_cutout(
-        Path(clean_video), start, end, Path(cache_dir), output_fps=float(meta["fps"]),
-        output_size=(int(meta["width"]), int(meta["height"])), refine=True,
-    )
-    if cut is None:
-        raise StudioUnavailable("No usable subject mask was found in that range.")
+    size = _matte_size(int(meta["width"]), int(meta["height"]), width)
     safe = re.sub(r"[^\w\-]+", "_", name).strip("_") or "matte"
     out = Path(workspace) / "public" / "matte" / f"{safe}.webm"
     out.parent.mkdir(parents=True, exist_ok=True)
+    stamp = out.with_suffix(".webm.key")
+    try:
+        cv = Path(clean_video)
+        st = cv.stat()
+        key = f"{cv.name}|{st.st_size}|{int(st.st_mtime)}|{start:.3f}|{end:.3f}|{size[0]}x{size[1]}|{float(meta['fps']):.4f}"
+    except OSError:
+        key = ""
+    if key and out.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == key:
+        return MatteResult(path=out, public_name=f"matte/{out.name}")  # same window and size: reuse
+    cut = render_subject_cutout(
+        Path(clean_video), start, end, Path(cache_dir), output_fps=float(meta["fps"]),
+        output_size=size, refine=True,
+    )
+    if cut is None:
+        raise StudioUnavailable("No usable subject mask was found in that range.")
     proc = run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(cut), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
          "-b:v", "0", "-crf", "30", str(out)],
@@ -147,6 +174,8 @@ def make_matte(
     )
     if proc.returncode != 0 or not out.is_file():
         raise StudioUnavailable(f"Could not encode the alpha cutout as WebM: {proc.stderr[-400:]}")
+    if key:
+        stamp.write_text(key, encoding="utf-8")
     return MatteResult(path=out, public_name=f"matte/{out.name}")
 
 
@@ -176,7 +205,9 @@ def _allowed_text(creative_dir: Path, workspace: Path) -> str:
             parts += [s.get("text", "") for s in doc.get("segments", [])]
         except (OSError, ValueError):
             pass
-    for extra in (creative_dir / "request.txt", creative_dir / "approved_text.txt"):
+    # Provenance, in order: the spoken transcript above; the user's request; a user-supplied script or
+    # document the project was given (script.txt); text the brand/user approved for on-screen use.
+    for extra in (creative_dir / "request.txt", creative_dir / "script.txt", creative_dir / "approved_text.txt"):
         if extra.is_file():
             parts.append(extra.read_text(encoding="utf-8"))
     return _norm_arabic(" ".join(parts))
@@ -256,8 +287,8 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
             if len(run_text) >= 2 and run_text not in allowed:
                 out.append(Finding(
                     "warning", "arabic-text-not-from-speech",
-                    f"{rel}: on-screen Arabic '{run_text}' is not in the transcript, the request or "
-                    "approved_text.txt; confirm with the user before using it",
+                    f"{rel}: on-screen Arabic '{run_text}' is not in the transcript, the request, "
+                    "script.txt (a user-supplied script) or approved_text.txt; confirm with the user before using it",
                 ))
 
     out += _audio_findings(cdir, ws, sources)

@@ -19,6 +19,11 @@ fit into.
   (or `@remotion/fonts` if you add it). Wait for fonts before first paint.
 - Use `<OffthreadVideo>` for the clean video and for overlays. Cutouts with alpha
   (from `videoedit studio matte`) are WebM: `<OffthreadVideo transparent>`.
+  A cutout is generated at a practical width (1080 by default, `--width N`, `0`
+  for full canvas) and scaled up to the canvas by the composition; edge
+  refinement cost grows with pixel count, so ask for more only when a frame
+  shows the edge needs it. Matte once per window, reuse it across moments, and
+  do not run `matte` while a render is running.
 - Keep the original audio. Do not add sound unless the request asks for it.
 
 ## Layout of src/
@@ -33,7 +38,11 @@ fit into.
   reshape strings by hand; the browser shapes Arabic correctly.
 - Never translate, formalize or "correct" spoken Arabic dialect. On-screen text
   is what the speaker said, or text the user supplied. If you want different
-  words, ask.
+  words, ask. A script or document the user gave the project is approved
+  on-screen wording: save its text as `edit/creative/script.txt` (brand-approved
+  wording goes in `approved_text.txt`) and keep track of which words came from
+  speech, which from the script, which from the brand. Never silently change
+  transcript wording, and generated Arabic is not approved text.
 - Mixed Arabic/Latin/numbers: wrap each run in its own element with an explicit
   `dir`; punctuation sticks to the wrong side otherwise.
 - Do not letter-space Arabic and do not animate per-letter (it breaks joining).

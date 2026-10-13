@@ -44,6 +44,9 @@ Everything else is your judgment.
 ## Subject, image and text interaction
 
 - Text should respond to the subject's position, not fight it.
+- The speaker is design material too: decide how the person is treated through
+  the video (natural, cropped, isolated, tonal, interacting with type, or left
+  alone on purpose), and keep that a considered system.
 - Images and screenshots need breathing room, a clear crop and a reason to be there.
 
 ## Restraint

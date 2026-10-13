@@ -38,7 +38,34 @@ State the overall visual idea for this video: how the references' vocabulary and
 the brand's identity combine for this particular content, and how the visual
 language evolves from the start to the end so it feels like one story, not a
 repeated template. Say where the brand is art direction (color fields, scale,
-type, imagery) and not only a text color.
+type, imagery) and not only a text color. Also answer, in your own words:
+
+- **Subject treatment system.** How is the person themselves treated as a design
+  material across the whole video? Natural footage, a close crop, an isolated
+  cutout, a monochrome or photographic treatment, the person interacting with
+  type, foreground and background layers, and the moments where the speaker
+  intentionally stays normal. Decide this as a system, not per scene.
+- **Reference moves to meaning.** Pick the few distinctive moves in the
+  references and ask which meaning in *this* content each could carry. Connect
+  reference move -> semantic purpose, and use a move only where such a meaning
+  exists. (Reasoning examples only: a fragment can mean attention or judgement,
+  a split can mean division, accumulation can mean overload, disappearance can
+  mean absence.) A move with no meaning here stays out.
+- **Rests and rewards.** Where does the viewer rest on the plain speaker, where
+  does the language escalate, where does a takeover earn attention, where does
+  the speaker simply remain human? Design the rhythm between rest and impact;
+  no quotas, no percentages.
+- **Color roles.** From the supplied brand, say which color is the dominant ink
+  or background, which is the main identity field, which is emphasis, which is
+  contrast or action, and whether any has a special conceptual role that the
+  content justifies. Use the brand's real values; the brand color takes part in
+  the art direction, not only in the text.
+- **Material and motion language.** When the references imply materiality
+  (paper, grain, placement rather than smooth UI motion, rotational settling,
+  irregularity, hand-drawn marks, cut-and-paste, hard editorial cuts, controlled
+  jitter), let it show in how things arrive, settle and leave instead of
+  defaulting to clean UI easing. If the references do not support it, do not
+  force it.
 
 ## 4. Timeline storyboard
 
@@ -134,4 +161,8 @@ the sequence, not just the frames. Tools only check technical validity
 - the speaker's face and mouth are visible (unless the voice alone is the point)
 - Arabic text is exactly the words spoken or supplied, and fully on screen
 - nothing is cut off at the platform's safe margins
+- text fit, checked in the rendered frame at output scale: every important word
+  is fully inside the frame and safe area, nothing is accidentally clipped,
+  nothing wraps that you did not intend, and it stays readable at the actual
+  output size. The frame you looked at is the authority; no tool scores this.
 - timing lines up with the words in `public/transcript.json`
