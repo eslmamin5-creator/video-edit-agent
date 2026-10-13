@@ -35,3 +35,7 @@ Claude Code is the first adapter of a provider-neutral creative interface; Pytho
 
 Set `VEA_CREATIVE_GENERATOR=claude_code` (or run inside Claude Code) to make the provider available; use
 `--no-creative` on `edit` to skip the pass.
+
+## Conversation-first (Pass 4)
+
+See "Conversation-first operation" in `agent/core_instructions.md`: use `videoedit open/status/check/guide`, route intent to scope yourself, never ask the user for flags, ask before model downloads and before any full render.

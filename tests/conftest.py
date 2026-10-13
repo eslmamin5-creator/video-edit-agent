@@ -129,3 +129,9 @@ def sample_edl(sample_video: Path) -> EDL:
             ),
         ],
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_user_home(tmp_path_factory, monkeypatch):
+    """The product layer remembers the last project under the per-user data dir; tests must never touch the real one."""
+    monkeypatch.setenv("VIDEOEDIT_HOME", str(tmp_path_factory.mktemp("videoedit-home")))

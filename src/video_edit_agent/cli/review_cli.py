@@ -11,13 +11,13 @@ them starts a full render on its own.
 """
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import typer
 from rich.console import Console
 
 from video_edit_agent.core.project import ProjectPaths
+from video_edit_agent.creative_motion import audio_check as rv_audio
 from video_edit_agent.creative_motion import review as rv
 from video_edit_agent.creative_motion import workspace
 
@@ -296,6 +296,34 @@ def full_revoke(video: Path = typer.Argument(..., exists=True)):
     _out("Permission withdrawn.")
 
 
+def _lang() -> str:
+    from video_edit_agent.cli.product import lang_of
+
+    return lang_of()
+
+
+def _full_failure(kind: str, detail: str):
+    from video_edit_agent.product import failures
+
+    for line in failures.explain(kind, _lang(), detail=detail, work_kept=True).lines():
+        _out(line)
+    raise typer.Exit(code=1)
+
+
+def _set_aside(out: Path) -> Path | None:
+    """A render that failed or did not validate is renamed so it can never be mistaken for a review version."""
+    if not out.exists():
+        return None
+    dest = out.with_name(f"failed_{out.name}")
+    try:
+        if dest.exists():
+            dest.unlink()
+        out.rename(dest)
+    except OSError:
+        return None
+    return dest
+
+
 @full_app.command("render")
 def full_render(
     video: Path = typer.Argument(..., exists=True),
@@ -319,8 +347,11 @@ def full_render(
         tools.render(ws, out, preview=half_size, temp=temp,
                      on_warning=lambda w: console.print(f"[yellow]{w}[/yellow]"))
     except runtime_mod.StudioUnavailable as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1) from exc
+        _set_aside(out)
+        _full_failure("remotion-missing", str(exc))
+    except Exception as exc:  # noqa: BLE001 - any render failure: say it plainly, keep nothing half-finished
+        _set_aside(out)
+        _full_failure("render-failed", str(exc))
     problems: list[str] = []
     try:
         audio = audio_check.check_render_audio(
@@ -338,7 +369,11 @@ def full_render(
     if problems:
         for p in problems:
             console.print(f"[bold red]{p}[/bold red]")
-        console.print(f"[red]{out.name} was not recorded as a review version; permission is kept.[/red]")
+        aside = _set_aside(out)
+        console.print(
+            f"[red]{(aside or out).name} was not recorded as a review version; it is NOT a finished render. "
+            f"Permission is kept, so you can render again.[/red]"
+        )
         raise typer.Exit(code=1)
     rec = rv.record_full_review(
         cdir, ws, sha, version=version, rel_path=out.relative_to(cdir).as_posix(), duration_s=round(got, 2),
@@ -355,14 +390,38 @@ def full_approve(
     version: int | None = typer.Option(None, "--version", help="Default: the latest."),
 ):
     """Whole-video approval of a full review render; exports it to the project's final output."""
-    _, cdir, ws, sha = _ctx(video)
+    from video_edit_agent.localization.interface import t
+    from video_edit_agent.product import final_export
+
+    lang = _lang()
+    edit_dir, cdir, ws, sha = _ctx(video)
+    state = rv.full_state(cdir)
+    versions = state.get("versions", [])
+    chosen = next(
+        (r for r in versions if (version is None and r is versions[-1]) or r.get("version") == version), None,
+    )
+    original = Path(video) if Path(video).is_file() else None
+    if chosen is not None:
+        # Validate BEFORE recording approval: an unplayable / silent / wrong-length render is never "approved".
+        expect_audio = not rv_audio.is_intentionally_silent(cdir)
+        val = final_export.validate_render(
+            cdir / chosen["file"], expected_duration=chosen.get("duration_s"), expect_audio=expect_audio,
+        )
+        if not val.ok:
+            _out(t("p4_final_refused", lang, why="; ".join(val.problems)))
+            raise typer.Exit(code=1)
     rec = _guard(lambda: rv.approve_full_review(cdir, ws, sha, version))
-    paths = ProjectPaths.for_source(Path(video)) if not Path(video).is_dir() else None
     _out(f"Full review v{int(rec['version']):03d} approved as the whole video.")
-    if paths is not None:
-        paths.final_mp4.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(cdir / rec["file"], paths.final_mp4)
-        _out(f"Exported to {paths.final_mp4}")
+    try:
+        done = final_export.export_final(
+            edit_dir, cdir / rec["file"], original=original, review_version=int(rec["version"]),
+            expected_duration=rec.get("duration_s"), expect_audio=not rv_audio.is_intentionally_silent(cdir),
+        )
+    except ValueError as exc:
+        _out(t("p4_final_refused", lang, why=str(exc)))
+        raise typer.Exit(code=1) from exc
+    _out(t("p4_final_exported", lang, path=edit_dir / done["file"], dur=done["duration_s"]))
+    _out("Earlier full-review versions are kept; your original was not changed.")
 
 
 __all__ = ["caption_app", "full_app", "moment_app", "review_app"]

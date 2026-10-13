@@ -309,3 +309,55 @@ after the user clearly says yes: `full-review allow <video>` then `full-review r
 while blockers remain, and a change after permission voids it. Each render is a new
 `full_review_vNNN.mp4` (with its sources archived); earlier versions are never overwritten. Present it, and
 only on the user's explicit whole-video approval run `full-review approve <video>`.
+
+## Conversation-first operation (Pass 4)
+
+The user never runs commands. You do, from what they say. They should never need to know Python, Git, Remotion,
+FFmpeg, worktrees, JSON, scope flags, environment variables, `moments.json`, caption files or source hashes.
+Say "كابشن", "مشهد", "النسخة الكاملة" — not file names or flags.
+
+**Entry.** "Use this folder / استخدم الفولدر ده" → `videoedit open <folder>`. It inspects (read-only), classifies
+source / references / brand / script / guides, skips earlier output (`edit/`, `output/`, `renders/`…), and lists
+choices instead of guessing when several videos could be the source. It never moves, copies or deletes anything.
+`videoedit status` is the single status view (PROJECT / RUNTIME / EDIT STATE + the next step); `videoedit check`
+is what is ready for basic vs creative editing; `videoedit guide` is the short list of things to say. With no
+argument `open`/`status` use the last project, so a returning user does not repeat the path.
+
+**Intent → scope (your judgment; code only executes it).**
+
+| User says | Run |
+|---|---|
+| "قص أول 5 ثواني" / trim | `edit <video> --scope surgical --cut-first 5` (no ASR, no creative setup) |
+| "قص السكتات بس" | `edit <video> --scope surgical --do cut-pauses` |
+| "نظف الفيديو الخام" | `edit <video> --scope surgical` (pauses + semantic retakes; rhetorical repetition kept) |
+| "قص السكتات وحط كابشن" | `edit <video> --scope content` |
+| "اعمل مونتاج زي الريفرنس" / designed motion | `edit <video> --scope creative --request "<verbatim>"` |
+| "ارجع" | `undo <video>` |
+
+`edit` also accepts the project folder; one plausible source resolves automatically, several are listed (exit 2).
+Never add creative setup, references, Gemini or captions to a request that did not ask for them.
+
+**First run / dependencies.** `edit` checks before any expensive work. Basic editing needs FFmpeg (+ the local
+speech model only when it must listen). Creative editing additionally needs Node/npm, Remotion (installed per
+project, once, with approval) and a browser. Nothing is installed or downloaded silently:
+a missing speech model stops with a plain message; only after the user agrees, re-run with
+`--allow-model-download` (or `videoedit check --fetch-asr-model`). Creative requests surface their setup
+requirement up front, never mid-render.
+
+**Reporting.** Answer in the user's dialect in one or two sentences ("خلصت الـFirst Cut. شلت 8 سكتات بإجمالي
+6.4 ثانية. الفيديو بقى 47.5 ثانية. الأصل ما اتغيرش."), say what needs their review ("عندي 5 مشاهد محتاجة
+مراجعتك"), and offer undo. Technical details stay in the command output for troubleshooting.
+
+**Failures.** Say what failed, that the original is safe, whether finished work was kept, and the one next
+action. A partial render is never presented as finished (a failed full render is set aside as
+`failed_full_review_vNNN.mp4`).
+
+**Final export.** Only after the user approves the whole video: `full-review approve <video>`. It validates the
+render (playable video stream, audio present unless intentionally silent, duration matches what was reviewed)
+BEFORE recording approval, then writes `edit/final.mp4` + `edit/final.json`. An earlier different final is kept
+in `edit/final_history/`; every full-review revision is kept; the original is never a destination. No
+social publishing.
+
+**Resume.** `status` shows where the project stands (first cut, caption and moment approvals, stale states,
+latest full review, final). Do not redo completed expensive work: a valid full review for the current sources is
+reused; only a changed dependency invalidates it.

@@ -52,12 +52,18 @@ def common_checkout_root(start: Path | None = None) -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
-def package_checkout_root() -> Path | None:
+def package_checkout_root(module_file: Path | str | None = None) -> Path | None:
     """The source/editable checkout this package was imported from (the folder holding `src/` and `pyproject.toml`),
-    found from the installed package's own location -- never from the current directory. None for a wheel install."""
-    here = Path(__file__).resolve()
+    found from the installed package's own location -- never from the current directory. None for a wheel install.
+    The module must live UNDER `<checkout>/src`: a wheel installed into a project's own venv sits next to that
+    project's pyproject.toml and src/, and must not be mistaken for a checkout of this package."""
+    here = Path(module_file or __file__).resolve()
     for parent in list(here.parents)[:6]:
         if (parent / "pyproject.toml").is_file() and (parent / "src").is_dir():
+            try:
+                here.relative_to((parent / "src").resolve())
+            except ValueError:
+                continue
             return parent
     return None
 
@@ -101,7 +107,14 @@ def resolve_runtime_root(start: Path | None = None) -> Path:
     base = Path(start or Path.cwd()).resolve()
     pkg = package_checkout_root()
     root = common_checkout_root(base) or (common_checkout_root(pkg) if pkg is not None else None) or pkg
-    return (root / RUNTIME_DIRNAME) if root is not None else cands[0]
+    if root is not None:
+        return root / RUNTIME_DIRNAME
+    if os.environ.get(RUNTIME_ENV):
+        return cands[0]
+    # Installed user mode: no checkout to hold a runtime, so one fixed per-user location (never the cwd).
+    from video_edit_agent.product.home import installed_runtime_dir
+
+    return installed_runtime_dir()
 
 
 def find_gsap(start: Path | None = None) -> Path | None:

@@ -24,6 +24,7 @@ from video_edit_agent.bootstrap.setup import capability_matrix_for_project
 from video_edit_agent.brand.loader import BrandNotFoundError, init_brand, load_brand
 from video_edit_agent.brand.validator import validate_brand
 from video_edit_agent.cli import config as config_cli
+from video_edit_agent.cli import product as product_cli
 from video_edit_agent.cli import review_cli
 from video_edit_agent.cli import setup as setup_cli
 from video_edit_agent.cli import studio as studio_cli
@@ -42,6 +43,11 @@ app.add_typer(review_cli.review_app, name="review")
 app.add_typer(review_cli.caption_app, name="caption")
 app.add_typer(review_cli.moment_app, name="moment")
 app.add_typer(review_cli.full_app, name="full-review")
+
+app.command("open")(product_cli.open_project)
+app.command("status")(product_cli.status)
+app.command("check")(product_cli.check)
+app.command("guide")(product_cli.guide)
 
 brand_app = typer.Typer(help="Manage Brand Profiles.")
 app.add_typer(brand_app, name="brand")
@@ -176,7 +182,31 @@ def _print_identity(ident, *, full: bool = False) -> None:
         console.print(f"[bold red]WARNING: {ident.mismatch}[/bold red]")
 
 
-def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, brand_path, project) -> None:
+_NEED_KIND = {
+    "ffmpeg": "ffmpeg-missing", "asr-model": "asr-model-missing", "disk": "disk-space",
+    "node": "node-missing", "remotion": "remotion-missing", "browser": "browser-missing",
+}
+
+
+def _stop_for_needs(needs, lang: str) -> None:
+    """Plain what / source-safe / next-step block for every blocking missing requirement; nothing was started."""
+    from video_edit_agent.product import failures
+
+    bad = [n for n in needs if not n.ok and n.blocking]
+    if not bad:
+        return
+    for n in bad:
+        f = failures.explain(_NEED_KIND.get(n.key, "edit-failed"), lang, detail=n.detail, work_kept=False)
+        for line in f.lines():
+            console.print(line, markup=False)
+        if n.fix:
+            console.print(f"  -> {n.fix}", markup=False)
+    raise typer.Exit(code=2)
+
+
+def _run_scoped(
+    video, edit_scope, *, offline, preset, caption_style, brand, brand_path, project, allow_download=False,
+) -> None:
     """The surgical / content path: only the requested capabilities run (see core/scope.py)."""
     from video_edit_agent.core import runtime_identity
     from video_edit_agent.core.scoped_edit import run_scoped_edit
@@ -187,6 +217,12 @@ def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, bra
         Path.cwd(), config=cfg, offline=offline or cfg.offline, prefer_local=True,
     )
     _print_identity(ident)
+    from video_edit_agent.product import preflight
+
+    _stop_for_needs(preflight.check_basic(
+        needs_asr=edit_scope.needs_asr, config=cfg, allow_download=allow_download, video=Path(video),
+        edit_dir=ProjectPaths.for_source(Path(video)).edit_dir,
+    ), lang)
     console.print(f"Scope: {edit_scope.mode} - active: {', '.join(edit_scope.active())}.")
     if not edit_scope.needs_asr:
         console.print("No transcription needed for this edit.")
@@ -202,11 +238,25 @@ def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, bra
         brand_path=brand_path, project_root=project, on_progress=on_progress,
     )
     if result.final_output is None:
-        console.print(t("error_generic", lang, message="; ".join(result.warnings) or "the edit did not complete"))
+        from video_edit_agent.product import failures
+
+        msg = "; ".join(result.warnings) or "the edit did not complete"
+        for line in failures.explain(failures.classify(msg), lang, detail=msg, work_kept=False).lines():
+            console.print(line, markup=False)
         raise typer.Exit(code=1)
     s = result.summary
-    console.print(t("render_success", lang))
-    console.print(f"Your video: {result.final_output}")
+    n_cuts, removed, out_s = len(s["cuts"]), round(s["removed_seconds"], 1), round(s["output_duration_s"], 1)
+    if not edit_scope.needs_asr:
+        console.print(t("p4_trim_done", lang, s=removed, out=out_s), markup=False)
+    elif n_cuts:
+        console.print(t("p4_cut_done", lang, n=n_cuts, s=removed, out=out_s), markup=False)
+    else:
+        console.print(t("p4_cut_none", lang, out=out_s), markup=False)
+    if edit_scope.captions:
+        console.print(t("p4_captions_added", lang), markup=False)
+    console.print(t("p4_file", lang, path=result.final_output), markup=False)
+    console.print(t("p4_undo_hint", lang, video=video), markup=False)
+    console.print("[dim]Details:[/dim]")
     console.print(
         f"Removed {s['removed_seconds']}s in {len(s['cuts'])} place(s); "
         f"{s['source_duration_s']}s -> {s['output_duration_s']}s. Your original was not changed."
@@ -222,7 +272,6 @@ def _run_scoped(video, edit_scope, *, offline, preset, caption_style, brand, bra
             f"{len(sc['preserved_repetitions'])} (details in {result.final_output.with_suffix('.summary.json')})"
         )
     console.print(f"EDL: {s['edl']}")
-    console.print(f"Undo: [bold]videoedit undo {video}[/bold]")
     for w in result.warnings:
         console.print(f"[yellow]{w}[/yellow]")
     if s["qa_issues"]:
@@ -238,6 +287,20 @@ def _run_creative(video, *, offline, brand, brand_path, refs, project, request, 
         Path.cwd(), config=cfg, offline=offline or cfg.offline, prefer_local=True,
     )
     _print_identity(ident)
+    from video_edit_agent.product import preflight
+
+    lang = _lang()
+    paths = ProjectPaths.for_source(Path(video))
+    ready = preflight.readiness(
+        needs_asr=True, creative=True, config=cfg, video=Path(video), edit_dir=paths.edit_dir,
+        workspace=paths.edit_dir / "creative" / "workspace",
+    )
+    # Before any expensive work: hard blockers stop here; the one-time Remotion install and the browser are
+    # reported up front so nothing surprises the user mid-render.
+    _stop_for_needs([n for n in ready.basic + ready.creative if n.key in ("ffmpeg", "node", "disk")], lang)
+    for n in ready.creative:
+        if not n.ok:
+            console.print(f"Before previews: {n.detail}. {n.fix or ''}", markup=False)
     console.print("Scope: creative - clean cut + direct Remotion workspace (legacy creative stack not used).")
     manifest = studio_cli.prepare_workspace(
         Path(video), request=request, offline=offline, brand=brand, brand_path=brand_path, refs=refs,
@@ -282,6 +345,9 @@ def edit(
     cut_first: float = typer.Option(0.0, "--cut-first", help="Remove the first N seconds (no transcription needed)."),
     cut_last: float = typer.Option(0.0, "--cut-last", help="Remove the last N seconds (no transcription needed)."),
     request: str | None = typer.Option(None, "--request", help="Creative scope: what you want, kept verbatim for the designer."),
+    allow_model_download: bool = typer.Option(
+        False, "--allow-model-download", help="Approve the one-time download of the local speech model if missing.",
+    ),
 ):
     """Edit a video. By default only what you asked for runs: `--scope surgical` cuts pauses/retakes (or trims) and
     writes a NEW video next to your original, with a summary of what was removed and `videoedit undo`.
@@ -300,6 +366,12 @@ def edit(
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=2) from exc
+    if not edit_scope.runs_full_pipeline and Path(video).is_dir():
+        video = product_cli.resolve_source_video(Path(video), lang)
+    if not edit_scope.runs_full_pipeline:
+        from video_edit_agent.product import home
+
+        home.remember_project(Path(video).parent, Path(video).name)
     if edit_scope.is_creative:
         _run_creative(
             video, offline=offline, brand=brand, brand_path=brand_path, refs=refs, project=project,
@@ -309,7 +381,7 @@ def edit(
     if not edit_scope.runs_full_pipeline:
         _run_scoped(
             video, edit_scope, offline=offline, preset=preset, caption_style=caption_style, brand=brand,
-            brand_path=brand_path, project=project,
+            brand_path=brand_path, project=project, allow_download=allow_model_download,
         )
         return
     paths = ProjectPaths.for_source(video)

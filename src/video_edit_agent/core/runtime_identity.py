@@ -219,8 +219,10 @@ def format_report(ident: RuntimeIdentity) -> list[str]:
     asr = f"{ident.asr_provider} / {ident.asr_model or 'model unrecorded'}" if ident.asr_provider else (
         f"unavailable ({ident.asr_note})" if ident.asr_note else "unavailable"
     )
+    mode = "development (repo checkout)" if ident.install_kind == "source-checkout" else "installed user mode"
     rows = [
         ("version", ident.version),
+        ("mode", mode),
         ("build", f"{ident.build_label}" + (f"  branch {ident.branch}" if ident.branch else "")),
         ("package", f"{ident.package_path}  [{ident.install_kind}]"),
         ("checkout", ident.checkout_root or "n/a (installed package)"),
