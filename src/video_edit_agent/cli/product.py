@@ -173,7 +173,12 @@ def check(
     _out(t("p4_check_basic_ready", lang) if r.basic_ready else "")
     if creative:
         _print_group(t("p4_check_creative", lang), r.creative, lang)
-        _out(t("p4_check_creative_ready", lang) if r.creative_ready else t("p4_check_creative_not", lang))
+        if not r.creative_ready:
+            _out(t("p4_check_creative_not", lang))
+        elif r.missing("creative"):
+            _out(t("p4_check_creative_setup", lang))
+        else:
+            _out(t("p4_check_creative_ready", lang))
 
 
 @app.command("guide")

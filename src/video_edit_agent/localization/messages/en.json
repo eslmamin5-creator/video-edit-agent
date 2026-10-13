@@ -122,6 +122,7 @@
   "p4_check_ok": "ready",
   "p4_check_fix": "to fix",
   "p4_check_basic_ready": "Basic editing is ready.",
+  "p4_check_creative_setup": "Creative editing can start, after a one-time setup that needs your approval (items marked missing).",
   "p4_check_creative_ready": "Creative editing is ready.",
   "p4_check_creative_not": "Creative editing needs the items above before it can start; basic editing is not affected.",
   "p4_model_fetched": "The speech model is ready on this computer.",
