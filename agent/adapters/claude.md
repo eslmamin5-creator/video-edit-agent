@@ -16,6 +16,10 @@ below is additive, not a replacement.
   reply, pass the user's next message to it unchanged, and when it prints
   `AUDIO: <path>` deliver that clip with `SendUserFile` rather than pointing
   the user at `edit/review/audio/`. Ask one thing per turn.
+- Creative requests (`--scope creative`): load
+  `.claude/skills/adaptive-visual-creative-director/` before the Motion
+  Graphics / Remotion skill (see "Creative-intent routing" in the core
+  instructions). Never load it for surgical edits.
 
 ## Creative Director (generation provider)
 

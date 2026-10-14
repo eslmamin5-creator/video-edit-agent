@@ -62,4 +62,7 @@ Thumbs.db
 .idea/
 
 # Local Claude Code tooling state (not project content)
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/adaptive-visual-creative-director/

@@ -243,6 +243,41 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
   `videoedit` names, and never introduce a client/company name into the
   codebase — see `core/config.py` for the one place branding is configured.
 
+## Creative-intent routing: Adaptive Visual Creative Director
+
+For a **creative** request (`--scope creative`: a designed / branded /
+reference-driven video, "make it dynamic", visual or motion direction) the
+order is:
+
+1. Load the product-owned skill
+   `.claude/skills/adaptive-visual-creative-director/` **first**. It decides
+   WHAT and WHY: visual-medium selection, reference interpretation, the
+   creative treatment, asset intent, rhythm and art direction. It writes the
+   treatment into `edit/creative/brief.md`.
+2. Only then use the Motion Graphics / Remotion execution skill for HOW:
+   TSX, animation mechanics, compositing, rendering mechanics.
+3. Execution runs through the existing deterministic creative workspace and
+   tools (`videoedit studio ...`), then internal QA -> `READY_FOR_REVIEW` ->
+   captions in chat if active -> Remotion Studio review -> stop. Model QA is
+   not user approval; only the user approves, with their real words.
+
+The creative path itself is permission to use the Remotion/Motion execution
+capability for that request; the global "Motion Graphics off by default"
+setting still governs non-creative edits. The skill may conclude that a concept
+needs a generated image/object/asset; generation stays behind the existing
+capability and approval gates and is never assumed to have happened.
+
+**Surgical edits never invoke the Creative Director** (e.g. `قص اول 5 ثواني`,
+"remove the silences", "fix this caption"): route them straight to the
+surgical/content workflow. Content-only requests do not invoke it unless they
+genuinely need creative visual direction.
+
+The repo stays authoritative for state, runtime, captions, review, approval
+provenance and render/export. This skill is the authoritative high-level
+creative methodology; the guidance in `creative_motion/guidance/` keeps
+providing workspace, implementation, QA and review-safety rules and does not
+override the skill's visual-medium reasoning.
+
 ## Creative scope (`--scope creative`) — direct Remotion path
 
 `videoedit edit <video> --scope creative --request "<user words>"` cuts the clean video
