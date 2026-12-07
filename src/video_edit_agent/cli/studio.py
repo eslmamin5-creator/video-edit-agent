@@ -320,6 +320,15 @@ def review(
     except studio_review.StudioReviewError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
+    try:
+        import time as _time
+
+        (cdir / "studio_preview.json").write_text(
+            json.dumps({"url": session.url, "port": session.port, "previewed_at": _time.time()}, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
     console.print(f"Remotion Studio {'is already running' if session.reused else 'is running'}: {session.url}")
     console.print("  Play, scrub the timeline, look at motion, captions and transitions.")
     console.print("  Watching this approves nothing: tell the agent what you think in chat.")

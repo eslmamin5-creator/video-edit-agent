@@ -31,11 +31,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from video_edit_agent.core.media import run  # noqa: E402
-from video_edit_agent.core.verification_store import record_verified  # noqa: E402
-from video_edit_agent.subject import mask_cache  # noqa: E402
-from video_edit_agent.subject.compositor import plan_behind_subject_overlay  # noqa: E402
-from video_edit_agent.subject.detect import is_available as mediapipe_available  # noqa: E402
+from video_edit_agent.core.media import run
+from video_edit_agent.core.verification_store import record_verified
+from video_edit_agent.subject import mask_cache
+from video_edit_agent.subject.compositor import plan_behind_subject_overlay
+from video_edit_agent.subject.detect import is_available as mediapipe_available
 
 WIDTH, HEIGHT, FPS = 640, 360, 24
 
