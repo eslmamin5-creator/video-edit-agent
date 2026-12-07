@@ -250,6 +250,57 @@ def _audio_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
     )]
 
 
+def _reference_analysis_findings(cdir: Path) -> list[Finding]:
+    """Technical contract check for `reference_analysis.json` whenever references are staged."""
+    manifest_file = cdir / "manifest.json"
+    if not manifest_file.is_file():
+        return []
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    refs = manifest.get("references") if isinstance(manifest, dict) else None
+    if not refs:
+        return []
+
+    from video_edit_agent.creative_motion import reference_analysis as ref_analysis_mod
+
+    if not ref_analysis_mod.analysis_json_path(cdir).is_file():
+        return [Finding(
+            "warning",
+            "missing-reference-analysis",
+            "references are present but edit/creative/reference_analysis.json is missing; "
+            "run `videoedit studio refs <video>` to prepare durable reference understanding.",
+        )]
+
+    doc = ref_analysis_mod.load_reference_analysis(cdir)
+    expected_ids = [str(r["id"]) for r in refs if isinstance(r, dict) and r.get("id")]
+    issues = ref_analysis_mod.validate_reference_analysis(
+        doc,
+        expected_ref_ids=expected_ids or None,
+        require_complete=False,
+    )
+    findings: list[Finding] = []
+    for issue in issues:
+        code = issue.code if issue.code.startswith("reference-analysis-") else f"reference-analysis-{issue.code}"
+        findings.append(Finding(issue.level, code, issue.message))
+
+    if isinstance(doc, dict):
+        pending_ids = [
+            str(entry.get("ref_id") or "?")
+            for entry in (doc.get("references") or [])
+            if isinstance(entry, dict) and entry.get("status") == ref_analysis_mod.STATUS_PENDING
+        ]
+        if pending_ids and not any(f.code == "reference-analysis-incomplete" for f in findings):
+            findings.append(Finding(
+                "warning",
+                "reference-analysis-incomplete",
+                f"reference_analysis.json has entries pending Claude review ({', '.join(pending_ids)}); "
+                "inspect extracted frames and complete all 16 analysis fields.",
+            ))
+    return findings
+
+
 def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     """Technical checks only: workspace shape, missing assets, timing bounds, on-screen Arabic that is neither
     spoken, requested nor listed in `approved_text.txt`. It reports; it never edits text and never scores looks."""
@@ -279,6 +330,8 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
                 "brief.md has no reference-grammar audit (classify reference characteristics as USE / ADAPT / "
                 f"DO NOT USE with a reason); missing: {', '.join(missing)}",
             ))
+
+    out += _reference_analysis_findings(cdir)
 
     allowed = _allowed_text(cdir, ws)
     sources = [p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES]

@@ -2,6 +2,8 @@
 
     edit/creative/
       brief.md               written by the model (never overwritten here)
+      reference_analysis.json  durable structured reference analysis (written by `studio refs` / model)
+      reference_analysis.md    readable summary of reference_analysis.json
       moments.json           the model's thin registry (never overwritten here)
       request.txt            the user's request, verbatim
       manifest.json          what was staged and which creative-motion version wrote it (no absolute paths)
@@ -301,7 +303,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "## Reading and ownership order",
         "",
         "1. `.claude/skills/adaptive-visual-creative-director/SKILL.md` (and its `references/`): sole owner of **WHAT** and **WHY**.",
-        "2. `reference_analysis` (when present) -> `../brief.md` -> `../production_brief.md` (when compiled): treatment and storyboard.",
+        "2. `../reference_analysis.json` / `../reference_analysis.md` (when present) -> `../brief.md` -> `../production_brief.md` (when compiled): treatment and storyboard.",
         "3. `guidance/` (`01_principles.md`, `02_remotion.md`, `03_brief_and_qa.md`): Remotion execution contract and **HOW**.",
         "4. Repo gates: `videoedit studio ...`, caption/moment presentation, and human approval (`--user-quote`).",
         "",
@@ -332,6 +334,15 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         for r in refs:
             where = r.get("contact_sheet") or r.get("public") or r.get("file")
             lines.append(f"  - {r['id']} ({r['kind']}): `{where}`")
+        ref_analysis = manifest.get("reference_analysis") or {}
+        ra_status = (
+            "present"
+            if ref_analysis.get("present")
+            else "not yet created; run `videoedit studio refs <video> [--use-gemini]`"
+        )
+        lines.append(
+            f"- `../reference_analysis.json` (and `../reference_analysis.md`): durable reference understanding ({ra_status})."
+        )
     else:
         lines.append("- No references were provided. Do not pretend there are any.")
     if brand.get("present") and brand.get("status", "ready") == "ready":
@@ -362,7 +373,8 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "",
         (
             "1. Load `.claude/skills/adaptive-visual-creative-director/SKILL.md` first for WHAT/WHY: understand the "
-            "content, analyse the reference frames (`reference_analysis` when present), and write the creative "
+            "content, prepare/review `../reference_analysis.json` (`../reference_analysis.md`) with "
+            "`videoedit studio refs <video> [--use-gemini]` when references exist, and write the creative "
             "treatment and timeline storyboard in `../brief.md` (`../production_brief.md` when compiled; see "
             "`guidance/03_brief_and_qa.md` for the workspace handoff contract). A short request does not mean a "
             "shallow treatment."
@@ -386,7 +398,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "own words via `--user-quote`; never approve, add user notes or grant permission yourself."
         ),
         "",
-        "Tools: `videoedit studio status|install|render|frames|matte|lint|moments <video>`.",
+        "Tools: `videoedit studio status|install|refs|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis).",
         "",
         "## Runtime note",
         "",
@@ -463,6 +475,11 @@ def build_workspace(
         },
         "transcript": transcript_info,
         "references": ref_entries,
+        "reference_analysis": {
+            "json": "reference_analysis.json",
+            "markdown": "reference_analysis.md",
+            "present": (cdir / "reference_analysis.json").is_file(),
+        },
         "documents": doc_entries,
         "brand": brand_info,
         "request_sha": hashlib.sha256(request.encode("utf-8")).hexdigest()[:16],

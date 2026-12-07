@@ -3,6 +3,7 @@
 commands only stage inputs, render, extract frames, cut a subject matte and run technical checks."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
@@ -477,6 +478,129 @@ def matte(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"Matte ready: staticFile(\"{res.public_name}\")  (covers {start}s..{end}s of the clean video)")
+
+
+@app.command("refs")
+def refs_cmd(
+    video: Path = typer.Argument(..., exists=True),
+    use_gemini: bool = typer.Option(
+        False, "--use-gemini",
+        help="Opt in to Gemini video analysis (requires GEMINI_API_KEY; falls back to local frames on failure).",
+    ),
+    check: bool = typer.Option(
+        False, "--check",
+        help="Validate existing edit/creative/reference_analysis.json against manifest references.",
+    ),
+    require_complete: bool = typer.Option(
+        False, "--require-complete",
+        help="With --check: treat pending_claude_review entries as validation errors.",
+    ),
+    frames: int = typer.Option(
+        10, "--frames", min=1,
+        help="Number of frames to extract per video reference for local analysis.",
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite",
+        help="Re-run analysis even when a completed entry for the same SHA-256 already exists.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Emit pure machine-readable JSON.",
+    ),
+):
+    """Prepare or validate durable reference analysis (edit/creative/reference_analysis.json + .md)."""
+    from video_edit_agent.creative_motion import reference_analysis as ref_analysis_mod
+
+    edit_dir, manifest = _need_workspace(video)
+    cdir = workspace.creative_dir(edit_dir)
+    refs = manifest.get("references", [])
+    expected_ids = [str(r["id"]) for r in refs if isinstance(r, dict) and r.get("id")]
+    json_path = ref_analysis_mod.analysis_json_path(cdir)
+    md_path = ref_analysis_mod.analysis_md_path(cdir)
+
+    if check:
+        if not json_path.is_file():
+            issues = (
+                [ref_analysis_mod.ValidationIssue(
+                    "error",
+                    "missing-file",
+                    "edit/creative/reference_analysis.json is missing; run `videoedit studio refs <video>` first.",
+                )]
+                if refs
+                else []
+            )
+        else:
+            doc = ref_analysis_mod.load_reference_analysis(cdir)
+            issues = ref_analysis_mod.validate_reference_analysis(
+                doc,
+                expected_ref_ids=expected_ids or None,
+                require_complete=require_complete,
+            )
+        has_errors = any(i.level == "error" for i in issues)
+        issues_dicts = [
+            {"level": i.level, "code": i.code, "message": ref_analysis_mod.redact_secrets(i.message)}
+            for i in issues
+        ]
+        if json_output:
+            payload = {
+                "ok": not has_errors,
+                "present": json_path.is_file(),
+                "reference_count": len(refs),
+                "issues": issues_dicts,
+            }
+            typer.echo(ref_analysis_mod.redact_secrets(json.dumps(payload, ensure_ascii=False, indent=2)))
+        else:
+            if not refs and not json_path.is_file():
+                console.print("No references staged in this workspace; reference_analysis.json is not required.", markup=False)
+            elif not issues_dicts:
+                console.print("Reference analysis is valid.", markup=False)
+            else:
+                for item in issues_dicts:
+                    style = "red" if item["level"] == "error" else "yellow"
+                    console.print(f"{item['level']} {item['code']}: {item['message']}", style=style, markup=False)
+        if has_errors:
+            raise typer.Exit(code=1)
+        return
+
+    doc = ref_analysis_mod.prepare_reference_analysis(
+        cdir,
+        manifest,
+        use_gemini=use_gemini,
+        frame_count=frames,
+        overwrite=overwrite,
+    )
+    if json_output:
+        payload = {
+            "version": doc.get("version"),
+            "created_at": doc.get("created_at"),
+            "json_path": str(json_path),
+            "markdown_path": str(md_path) if md_path.is_file() else None,
+            "reference_count": len(doc.get("references", [])),
+            "references": doc.get("references", []),
+        }
+        typer.echo(ref_analysis_mod.redact_secrets(json.dumps(payload, ensure_ascii=False, indent=2)))
+        return
+
+    entries = doc.get("references", [])
+    if not entries:
+        console.print("No references staged in this workspace.", markup=False)
+    for entry in entries:
+        ref_id = entry.get("ref_id", "?")
+        name = entry.get("name", "")
+        kind = entry.get("kind", "")
+        provider = entry.get("provider", "?")
+        status_val = entry.get("status", "?")
+        fallback = entry.get("fallback_reason")
+        n_frames = len(entry.get("extracted_frames") or [])
+        line = f"{ref_id} ({kind}, {name}): provider={provider} status={status_val} frames={n_frames}"
+        if fallback:
+            line += f" fallback_reason={fallback}"
+        console.print(ref_analysis_mod.redact_secrets(line), markup=False)
+        for lim in entry.get("limitations") or []:
+            console.print(ref_analysis_mod.redact_secrets(f"  limitation: {lim}"), markup=False)
+    console.print(ref_analysis_mod.redact_secrets(f"Saved JSON: {json_path}"), markup=False)
+    if md_path.is_file():
+        console.print(ref_analysis_mod.redact_secrets(f"Saved Markdown: {md_path}"), markup=False)
 
 
 @app.command("lint")
