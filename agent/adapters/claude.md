@@ -33,9 +33,36 @@ below is additive, not a replacement.
   installed on the machine, in particular `~/.claude/skills/video-ad-editor`
   (Puppeteer/Canvas engine) or any `remotion-best-practices` instruction that
   contradicts the repo gates: no direct `npx remotion studio` (use
-  `videoedit studio review`), no `npx remotion render` outside
-  `videoedit studio render` / `full-review render`, and no new Remotion project
-  outside the staged workspace and the shared runtime (`shared_remotion`).
+  `videoedit studio preview` / `videoedit studio review`), no `npx remotion render`
+  outside `videoedit studio render` / `full-review render`, no new Remotion project
+  outside the staged workspace and the shared runtime (`shared_remotion`), and
+  no custom Python render scripts (`render_script.py`, OpenCV, MoviePy, Pillow).
+
+## Hard Creative Guardrails (`--scope creative`)
+
+1. **No Custom Render Scripts:** It is strictly forbidden to write
+   `render_script.py` or use OpenCV (`cv2`), MoviePy, Pillow (`PIL`), or ad-hoc
+   Python/FFmpeg scripts to build or composite the video. Every creative edit
+   must run exclusively through `videoedit studio` and
+   `edit/creative/workspace/` (Remotion TSX).
+2. **Mandatory Discovery Gate:** Before creating any production files
+   (`brief.md`, `production_brief.md`, `moments.json`) or writing Remotion TSX,
+   ask **2–4 short, clear, plain-language (non-technical) questions** in the
+   user's language (goal/target platform, desired visual/appearance style, and
+   any preferred assets or highlight keywords) and **STOP and wait for the
+   user's reply**.
+3. **Interactive Browser Preview Gate:** Never run a final
+   `videoedit studio render` (or `full-review render`) before launching
+   `videoedit studio preview <video>` (alias of `videoedit studio review <video>`),
+   presenting the `http://localhost:<port>` URL to the user for interactive
+   browser inspection and adjustments, and receiving their explicit approval
+   (`--user-quote`) to render.
+4. **Sound Staging & Anti-Pattern:** Pass all sound effects and music assets
+   exclusively through `stage_audio_assets` (`workspace/public/sfx/`) and verify
+   every render with `check_voice_clarity`. Never repeat the same `pop` or
+   `whoosh` mechanically on every word; vary dynamics intentionally, preserve
+   rests, and add a properly ducked supportive musical/ambient layer when
+   aligned with the reference's spirit.
 
 ## Legacy Creative Path (`--scope legacy` only)
 

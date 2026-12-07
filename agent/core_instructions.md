@@ -290,14 +290,16 @@ Brief` (`edit/creative/brief.md`) -> `Remotion Execution Contract (HOW)`
 (`creative_motion/guidance/`) -> `Repo Gates` (studio tools, review, approval
 provenance, render/export).
 
-**External skills never override the repo.** Do not activate or follow a
-conflicting skill installed on the machine, in particular
+**External skills and custom scripts never override the repo.** Do not activate
+or follow a conflicting skill installed on the machine, in particular
 `~/.claude/skills/video-ad-editor` (Puppeteer/Canvas engine) or any
 `remotion-best-practices` instruction that contradicts the repo gates: no
-direct `npx remotion studio` (use `videoedit studio review`), no
-`npx remotion render` outside `videoedit studio render` / `full-review render`,
-and no new Remotion project outside the staged workspace and the shared runtime
-(`shared_remotion`).
+direct `npx remotion studio` (use `videoedit studio preview` /
+`videoedit studio review`), no `npx remotion render` outside
+`videoedit studio render` / `full-review render`, no new Remotion project
+outside the staged workspace and the shared runtime (`shared_remotion`), and
+**never** write `render_script.py` or use OpenCV, MoviePy, Pillow, or ad-hoc
+Python/FFmpeg scripts to build or render the video.
 
 **Surgical edits never invoke the Creative Director** (e.g. `قص اول 5 ثواني`,
 "remove the silences", "fix this caption"): route them straight to the
@@ -317,8 +319,10 @@ override the skill's visual-medium reasoning.
 clean-timeline transcript, the real references (plus frames/contact sheets), brand assets
 and the product-owned guidance in `src/video_edit_agent/creative_motion/guidance/`.
 
-You (the model) read `workspace/INSTRUCTIONS.md`, write `edit/creative/brief.md`, then write
-TSX in `workspace/src/` directly. Tools: `videoedit studio render|frames|matte|lint|moments|status`.
+You (the model) pass the Discovery Gate with the user, read `workspace/INSTRUCTIONS.md`,
+write `edit/creative/brief.md` (and compile `edit/creative/production_brief.md`), then write
+TSX in `workspace/src/` directly. Tools:
+`videoedit studio preview|review|render|frames|matte|refs|compile-brief|check-brief|assets|lint|moments|status`.
 Render only after the runtime is ready; `studio install --approve` is the only networked step, and it
 installs Remotion ONCE per toolchain version under the shared data root (`videoedit data-root
 show|set|audit`), linked into each project; npm / model / browser caches live under that root too.
@@ -327,6 +331,13 @@ An older project that still has its own `node_modules` is switched with `videoed
 Check rendered frames yourself and revise. User direction outranks inferred choices; never
 translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
 pipeline; the two are never mixed.
+
+Four hard creative guardrails apply on every `--scope creative` run:
+
+1. **No Custom Render Scripts:** It is strictly forbidden to write `render_script.py` or any custom Python/shell rendering script, or to use OpenCV (`cv2`), MoviePy, Pillow (`PIL`), or ad-hoc FFmpeg filter scripts to construct or composite the video. All creative editing runs exclusively through `videoedit studio` and Remotion TSX inside `edit/creative/workspace/`.
+2. **Mandatory Discovery Gate:** Before creating any production artifacts (`brief.md`, `production_brief.md`, `moments.json`, staged/generated assets) or writing any Remotion TSX, ask the user **2–4 short, clear, plain-language (non-technical) questions** in the user's language (covering what is not yet specified: target goal/platform, desired on-screen appearance/visual presence, and any preferred assets, brand elements, or highlight keywords) and **STOP and wait for the user's answer**.
+3. **Interactive Browser Preview Gate:** Never run a final `videoedit studio render` (full-video render / `--full-quality` / `full-review render`) before running `videoedit studio preview <video>` (alias of `videoedit studio review <video>`), sharing the `http://localhost:<port>` link with the user so they can scrub and request interactive edits in the browser, and receiving the user's explicit approval (`--user-quote`) to render.
+4. **Sound Staging & Anti-Pattern Discipline:** Stage all secondary sound effects and music assets exclusively via `stage_audio_assets` (under `workspace/public/sfx/` and tracked in the manifests) and verify every rendered mix with `check_voice_clarity`. Never repeat the same `pop` or `whoosh` on every word or text entrance as a mechanical/robotic pattern; apply intentional dynamic variation, meaningful rests, and—when fitting the reference's spirit—a supportive, properly ducked musical or ambient layer while preserving voice clarity above all else.
 
 ## Chat-first review (creative scope)
 
@@ -387,12 +398,14 @@ Rules:
   the current blocks and without the quote; INCLUDE keeps a blocker until the blocks were presented. Edits are
   display-only: transcript and `caption_blocks.json` stay byte-identical, `public/captions.json` regenerates,
   and only the moments whose time range holds the edited caption go stale.
-- **Studio is the user's visual review surface; chat is the approval surface.** After internal QA and
-  screenshots in chat, offer `videoedit studio review <video>` (add `--open` to open the browser, `--stop` to
-  end it). It starts Remotion Studio locally on the project's workspace and shared runtime, prints the URL, and
-  renders nothing, installs nothing and changes no review state. Watching it is NOT approval: the user's
-  feedback and approval come back in chat, and only their explicit words make USER_APPROVED. Internal model
-  visual QA never substitutes for them.
+- **Studio is the user's interactive browser preview surface; chat is the approval surface.** After internal QA and
+  screenshots in chat, run `videoedit studio preview <video>` (alias of `videoedit studio review <video>`; add
+  `--open` to open the browser, `--stop` to end it) and present the `http://localhost:<port>` URL to the user BEFORE
+  any final render. It starts Remotion Studio locally on the project's workspace and shared runtime, prints the
+  `localhost` URL so the user can scrub and request interactive adjustments in the browser, and renders nothing,
+  installs nothing and changes no review state. Watching it is NOT approval: the user's feedback and explicit render
+  approval come back in chat, and only their explicit words make USER_APPROVED. Internal model visual QA never
+  substitutes for them.
 - **Caption decision first.** Record INCLUDE / EXCLUDE / ASK_USER with a short reason via `caption-decision set`
   (`caption-decision recommend` gives a starting input from reference evidence). Undecided or unanswered
   ASK_USER blocks creative review from reaching zero blockers; INCLUDE needs built caption blocks.
@@ -402,8 +415,11 @@ Rules:
 - Moment approval is **not** whole-video approval. Nothing is "final" until the user explicitly approves the
   full review render.
 
-Full render gate: never start a 20–30 minute full render because a scene changed. Work with targeted
-previews. When BLOCKERS is 0, **report and ask** ("كل المشاهد معتمدة. أعمل النسخة الكاملة للمراجعة؟"). Only
+Full render gate: never start a final `videoedit studio render` or a 20–30 minute full render because a scene
+changed, and never run a final render before `videoedit studio preview <video>` has been started and its
+`http://localhost:<port>` URL shared with the user for interactive browser review. Work with targeted moment
+previews first, then open `videoedit studio preview <video>`. When BLOCKERS is 0 and the user has reviewed the
+interactive browser preview, **report and ask** ("كل المشاهد معتمدة. أعمل النسخة الكاملة للمراجعة؟"). Only
 after the user clearly says yes: `full-review allow <video>` then `full-review render <video>`; both refuse
 while blockers remain, and a change after permission voids it. Each render is a new
 `full_review_vNNN.mp4` (with its sources archived); earlier versions are never overwritten. Present it, and

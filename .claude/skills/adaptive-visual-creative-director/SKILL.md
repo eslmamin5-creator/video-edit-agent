@@ -33,16 +33,18 @@ You do not own implementation. The chain is:
 
 ```
 USER REQUEST
+→ Discovery Gate (2–4 plain-language questions; wait for user reply)
 → Adaptive Visual Creative Director (this skill)   = WHAT / WHY
 → Creative Treatment (free Markdown)
 → Motion Graphics / Remotion skill                 = HOW
   (the repo-owned Remotion execution contract in
-   src/video_edit_agent/creative_motion/guidance/)
+   src/video_edit_agent/creative_motion/guidance/ —
+   exclusively via `videoedit studio` & `workspace/`, never custom Python scripts)
 → deterministic repo tools                         = EXECUTION / STATE
-→ internal QA
+→ internal QA (`check_voice_clarity`, frames, lint)
 → caption review
-→ Remotion Studio review
-→ real user feedback / approval
+→ Interactive Browser Preview Gate (`videoedit studio preview` localhost URL)
+→ real user feedback / explicit render approval
 → final render
 ```
 
@@ -80,7 +82,12 @@ USER REQUEST
    prepare it. Do not limit yourself to existing CSS/TSX primitives.
    See `references/asset-planning.md`.
 7. **Sound is part of editing.** Speech rhythm, emphasis, silence, music,
-   impacts. See `references/sound-and-rhythm.md`.
+   impacts. Stage every sound asset through `stage_audio_assets` and verify
+   speech intelligibility with `check_voice_clarity`. Never repeat the same
+   `pop` or `whoosh` on every word as a mechanical pattern; vary dynamics
+   intentionally, leave real rests, and pair accents with a supportive, ducked
+   musical or ambient layer when fitting the reference's spirit. See
+   `references/sound-and-rhythm.md`.
 8. **Model QA is not user approval.** You may judge work READY_FOR_REVIEW. You
    must never approve on behalf of the user.
 
@@ -117,9 +124,27 @@ The simple solution may still win. Choose by, in order:
 Feasibility is NOT first. Choose the best justified concept, then solve
 practicality (see asset-planning).
 
+## Mandatory Discovery Gate (before any production files or code)
+
+Before writing `edit/creative/brief.md`, compiling `production_brief.md`,
+preparing assets, or writing any Remotion TSX, ask the user **2–4 short, clear,
+plain-language (non-technical) questions** in their language whenever the
+initial request leaves them open, then **stop and wait for their answer**:
+
+- **Goal & platform:** Where will this video be published and what should the
+  viewer walk away feeling or doing?
+- **Appearance & visual feel:** How prominent should the speaker stay versus
+  full-frame visuals, and what energy/pacing fits best?
+- **Preferred assets & keywords:** Are there specific photos, logos, audio cues,
+  or key words/phrases you want highlighted?
+
+Never ask technical questions about Remotion, FFmpeg, JSON files, or CLI flags.
+
 ## Workflow
 
-1. Read the request, transcript/approved copy, brand assets and references.
+1. Pass the Discovery Gate above (ask 2–4 plain-language questions and wait for
+   the user's reply if not already answered), then read the request,
+   transcript/approved copy, brand assets and references.
 2. Run reference analysis (`references/reference-analysis.md`) including the
    contradiction audit.
 3. Decide the caption question explicitly: INCLUDE / EXCLUDE / ASK_USER.
@@ -127,11 +152,18 @@ practicality (see asset-planning).
 5. Draw on `references/visual-vocabulary.md` as knowledge, never as a menu.
 6. Run the taste checks (`references/taste-and-quality.md`) and the
    Stronger-Idea Gate.
-7. Plan assets and sound.
+7. Plan assets and sound: route audio exclusively through `stage_audio_assets`,
+   verify mixes with `check_voice_clarity`, forbid repeating the same
+   `pop`/`whoosh` on every word as a mechanical pattern, and plan dynamic
+   variation plus a supportive, ducked musical/ambient bed when faithful to the
+   reference's spirit.
 8. Write the treatment in the format of `references/treatment-output.md`.
 9. Hand off to the Motion Graphics / Remotion skill, i.e. the repo-owned
    execution contract in `src/video_edit_agent/creative_motion/guidance/` (the
-   only reference for HOW). Do not micromanage code and
+   only reference for HOW). All creative implementation runs **exclusively**
+   through `videoedit studio` and `edit/creative/workspace/` (Remotion TSX):
+   writing `render_script.py` or building video with OpenCV, MoviePy, or Pillow
+   is strictly forbidden. Do not micromanage code and
    do not restate Remotion mechanics here. Never activate or follow a
    conflicting skill installed on the machine (e.g. `~/.claude/skills/video-ad-editor`,
    or `remotion-best-practices` instructions such as direct `npx remotion studio`,
@@ -141,7 +173,11 @@ practicality (see asset-planning).
 ## Review model (unchanged by this skill)
 
 After execution: internal QA → READY_FOR_REVIEW → captions shown in chat if
-active → targeted screenshots/previews → Remotion Studio live review → STOP.
+active → targeted screenshots/previews → Interactive Browser Preview Gate via
+`videoedit studio preview` (sharing the `http://localhost:<port>` Remotion
+Studio URL so the user can review and request interactive tweaks in the browser)
+→ STOP and wait for explicit user approval before any final
+`videoedit studio render`.
 Only the actual user can approve. Never mark approved, never trigger the final
 render on the user's behalf.
 

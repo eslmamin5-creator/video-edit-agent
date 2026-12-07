@@ -605,6 +605,11 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "## Steps",
         "",
         (
+            "0. **Discovery Gate (mandatory before producing files or TSX):** If not already answered, ask the user "
+            "2–4 short, clear, plain-language (non-technical) questions (goal/platform, desired appearance/visual "
+            "feel, preferred assets or highlight keywords) and STOP and wait for their reply."
+        ),
+        (
             "1. Load `.claude/skills/adaptive-visual-creative-director/SKILL.md` first for WHAT/WHY: understand the "
             "content, prepare/review `../reference_analysis.json` (`../reference_analysis.md`) with "
             "`videoedit studio refs <video> [--use-gemini]` when references exist, and write the creative "
@@ -634,16 +639,23 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "follow `guidance/` for HOW, prepare assets, and register designed moments in `../moments.json` "
             "(id, start, end, concept, why)."
         ),
-        "5. Write Remotion TSX in `src/`.",
-        "6. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
+        (
+            "5. Write Remotion TSX in `src/` exclusively (NEVER write `render_script.py` or build video with OpenCV, "
+            "MoviePy, or Pillow; stage any SFX/music via `stage_audio_assets` and never repeat the same `pop`/`whoosh` "
+            "mechanically on every word)."
+        ),
+        "6. `videoedit studio render <video> --moment <id>` (or `--start/--end`): targeted preview + contact sheet + `check_voice_clarity`.",
         "7. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
         "8. `videoedit studio lint <video>` for technical checks only.",
         (
-            "9. STOP after presenting. Approval (`moment approve`, `full-review allow|approve`) needs the user's "
-            "own words via `--user-quote`; never approve, add user notes or grant permission yourself."
+            "9. **Interactive Browser Preview Gate:** Run `videoedit studio preview <video>` (or `studio review`) and "
+            "share the `http://localhost:<port>` link with the user for interactive browser review BEFORE any final "
+            "`videoedit studio render` or `full-review render`. STOP after presenting. Approval (`moment approve`, "
+            "`full-review allow|approve`) needs the user's own words via `--user-quote`; never approve, add user "
+            "notes or grant permission yourself."
         ),
         "",
-        "Tools: `videoedit studio status|install|refs|compile-brief|check-brief|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis, and `compile-brief|check-brief` for `../production_brief.md`).",
+        "Tools: `videoedit studio status|install|refs|compile-brief|check-brief|assets|preview|review|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis, `compile-brief|check-brief` for `../production_brief.md`, and `preview` before final render).",
         "",
         "## Runtime note",
         "",

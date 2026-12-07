@@ -193,8 +193,9 @@ def print_handoff(video: Path, manifest: dict) -> None:
         f"brand {'yes' if manifest['brand'].get('present') else 'none'} | "
         f"creative-motion v{manifest['creative_motion']['creative_motion_version']}"
     )
-    console.print(f"Next: read {ws / 'INSTRUCTIONS.md'}, write {workspace.creative_dir(edit_dir) / 'brief.md'}, "
-                  "then build the TSX in src/ and preview with `videoedit studio render`.")
+    console.print(f"Next: pass the Discovery Gate (2-4 plain-language questions), read {ws / 'INSTRUCTIONS.md'}, "
+                  f"write {workspace.creative_dir(edit_dir) / 'brief.md'}, build TSX in src/, and open the browser "
+                  "preview with `videoedit studio preview` before any final render.")
     rt = runtime_mod.detect(ws)
     if not rt.ready:
         console.print("[yellow]Render runtime is not ready yet:[/yellow]")
@@ -327,6 +328,17 @@ def review(
         import webbrowser
 
         webbrowser.open(session.url)
+
+
+@app.command("preview")
+def preview(
+    video: Path = typer.Argument(..., exists=True),
+    port: int | None = typer.Option(None, "--port", help="Preferred local port (default 3000, else a free one)."),
+    open_browser: bool = typer.Option(False, "--open", help="Also open the page in your default browser."),
+    stop: bool = typer.Option(False, "--stop", help="Stop the Studio this project started."),
+):
+    """Interactive browser preview gate: launch Remotion Studio on localhost BEFORE any final render."""
+    review(video=video, port=port, open_browser=open_browser, stop=stop)
 
 
 def _current_hash(edit_dir: Path, manifest: dict, moment: dict) -> str:

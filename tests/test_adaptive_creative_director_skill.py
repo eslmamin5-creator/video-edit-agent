@@ -135,3 +135,49 @@ def test_existing_review_and_approval_architecture_untouched_by_routing():
     assert "only the user approves" in section
     assert "Remotion Studio review" in section
     assert "existing" in section and "approval gates" in section
+
+
+def test_h5_guardrails_enforced_across_instructions_skill_guidance_and_cli():
+    from typer.testing import CliRunner
+
+    from video_edit_agent.cli.main import app
+
+    claude_root = _read(ROOT / "CLAUDE.md")
+    core = _read(ROOT / "agent" / "core_instructions.md")
+    adapter = _read(ROOT / "agent" / "adapters" / "claude.md")
+    skill = _read(SKILL_DIR / "SKILL.md")
+    sound_ref = _read(REFS / "sound-and-rhythm.md")
+    brief_qa = _read(
+        ROOT / "src" / "video_edit_agent" / "creative_motion" / "guidance" / "03_brief_and_qa.md"
+    )
+
+    assert "agent/core_instructions.md" in claude_root
+    assert "agent/adapters/claude.md" in claude_root
+
+    for doc_name, doc in (
+        ("CLAUDE.md", claude_root),
+        ("core_instructions.md", core),
+        ("adapters/claude.md", adapter),
+        ("SKILL.md", skill),
+        ("03_brief_and_qa.md", brief_qa),
+    ):
+        # 1. No custom render scripts
+        assert "render_script.py" in doc, doc_name
+        for lib in ("OpenCV", "MoviePy", "Pillow"):
+            assert lib in doc, f"{lib} missing in {doc_name}"
+        # 2. Mandatory Discovery Gate (2-4 plain-language questions)
+        assert "Discovery Gate" in doc, doc_name
+        assert "2–4" in doc or "2-4" in doc, doc_name
+        # 3. Interactive Browser Preview Gate (`videoedit studio preview` + localhost)
+        assert "videoedit studio preview" in doc, doc_name
+        assert "localhost" in doc, doc_name
+        # 4. Sound staging & anti-pattern
+        assert "stage_audio_assets" in doc, doc_name
+        assert "check_voice_clarity" in doc, doc_name
+
+    assert "stage_audio_assets" in sound_ref
+    assert "check_voice_clarity" in sound_ref
+
+    # CLI registers `videoedit studio preview` alongside `review`
+    help_out = CliRunner().invoke(app, ["studio", "--help"]).output
+    assert "preview" in help_out and "review" in help_out
