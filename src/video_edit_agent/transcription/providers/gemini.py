@@ -198,6 +198,10 @@ class GeminiTranscriptionProvider(TranscriptionProvider):
         self.model = model
         self.locale_hint = locale_hint
 
+    @property
+    def resolved_model(self) -> str:
+        return self.model
+
     def is_available(self, *, offline: bool) -> tuple[bool, str]:
         if offline:
             return False, "offline mode: cloud providers disabled"

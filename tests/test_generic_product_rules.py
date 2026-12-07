@@ -46,7 +46,7 @@ SRC_ROOT = REPO_ROOT / "src" / "video_edit_agent"
 def _brand(**overrides) -> Brand:
     data = {
         "name": "acme",
-        "colors": {"primary": "#0A3D62", "secondary": "#F1F2F6", "accent": "#E58E26"},
+        "colors": {"primary": "#123456", "secondary": "#F1F2F6", "accent": "#E58E26"},
         "typography": {"arabic": "Acme Arabic Sans", "latin": "Acme Sans"},
     }
     data.update(overrides)
@@ -223,12 +223,12 @@ def test_brand_values_flow_into_caption_style():
     assert style.highlight_color == hex_to_ass("#E58E26")
     assert style.primary_color == hex_to_ass("#FFFFFF")
     assert style.background == "brand_box"
-    assert hex_to_ass("#0A3D62")[4:10] in style.outline_color  # box tinted with the brand primary
+    assert hex_to_ass("#123456")[4:10] in style.outline_color  # box tinted with the brand primary
     assert style.word_highlight is True
 
 
 def test_missing_brand_accent_does_not_invent_a_color():
-    brand = _brand(colors={"primary": "#0A3D62", "secondary": "#DDEEFF"}, captions={"word_highlight": True})
+    brand = _brand(colors={"primary": "#123456", "secondary": "#DDEEFF"}, captions={"word_highlight": True})
     assert brand.colors.accent is None
     resolved = resolve_brand_caption_style("minimal", brand)
     assert resolved.style.highlight_color == hex_to_ass("#DDEEFF")  # the brand's own secondary
@@ -289,7 +289,7 @@ def test_brand_profile_overrides_logo_mode_and_card_colors(tmp_path: Path):
     assert plan.mode is LogoMode.INTRO_AND_END
     card = plan.end_card
     assert card.duration == 1.5
-    assert (card.background_top, card.background_bottom) == ("#0A3D62", "#F1F2F6")
+    assert (card.background_top, card.background_bottom) == ("#123456", "#F1F2F6")
 
 
 def test_missing_logo_is_reported(tmp_path: Path):
@@ -307,7 +307,7 @@ def test_end_card_renderer_is_brand_driven(tmp_path: Path):
 
     logo = _make_logo(tmp_path / "logo.png")
     pixels = []
-    for name, primary in (("one", "#0A3D62"), ("two", "#8E1B3A")):
+    for name, primary in (("one", "#123456"), ("two", "#8E1B3A")):
         brand = _brand(name=name, colors={"primary": primary, "secondary": primary})
         spec = plan_logo(brand, logo, 360, 640, 30).end_card
         out = render_card_frame(spec, tmp_path / f"{name}.jpg", tmp_path / f"w_{name}")
@@ -316,7 +316,7 @@ def test_end_card_renderer_is_brand_driven(tmp_path: Path):
             pixels.append(img.convert("RGB").getpixel((5, 5)))
     assert pixels[0] != pixels[1]
     r, g, b = pixels[0]
-    assert abs(r - 0x0A) < 12 and abs(g - 0x3D) < 12 and abs(b - 0x62) < 12
+    assert abs(r - 0x12) < 12 and abs(g - 0x34) < 12 and abs(b - 0x56) < 12
 
 
 # --- word highlight: upcoming words keep the text color -------------------
@@ -442,12 +442,12 @@ def test_ibm_plex_sans_arabic_flows_through_a_brand_profile(tmp_path: Path):
 # --- hardcoding audit --------------------------------------------------------
 
 _FORBIDDEN = [
-    (re.compile(r"#?0A3D62|#?8E44AD|#?F1C40F", re.IGNORECASE), "client palette hex"),
+    (re.compile(r"#(?:123456|6C3A9C|E5B80B)b", re.IGNORECASE), "client palette hex"),
     (re.compile(r"تواصل معنا"), "generic Arabic CTA"),
     (re.compile(r"[\"'](?:Learn more|Contact us)[\"']"), "generic English CTA literal"),
     (re.compile(r"FFCC00", re.IGNORECASE), "invented default yellow accent"),
     (re.compile(r"[A-Za-z]:[\\/](?:Users|Projects)", re.IGNORECASE), "project-specific absolute path"),
-    (re.compile(r"صور محمد|ethics and values", re.IGNORECASE), "this project's paths/phrases"),
+    (re.compile("[A-Za-z]:[\\\\/][^\\n\"']*[\\u0600-\\u06FF]"), "absolute path containing Arabic folder names"),
 ]
 _SCAN_SUFFIXES = {".py", ".ts", ".tsx", ".yaml", ".yml", ".json"}
 

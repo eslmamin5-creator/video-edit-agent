@@ -177,10 +177,43 @@ included here.
 
 ---
 
+## 5. Remotion Execution Contract License Review (`D08` / `D11`)
+
+The repository-owned Remotion Execution Contract—consisting of
+`src/video_edit_agent/creative_motion/guidance/02_remotion.md` and all five
+modules under `src/video_edit_agent/creative_motion/guidance/remotion_contract/`
+(`motion_grammar.md`, `compositing_and_mattes.md`,
+`arabic_rtl_and_typography.md`, `audio_and_sync.md`, and
+`workspace_and_runtime.md`)—is **100% original text authored in this repository**
+and owned under this project's license.
+
+As part of the `D08` / `D11` license review:
+
+- **Remotion & `remotion-best-practices`** (source-available license;
+  https://www.remotion.dev/docs/license): reviewed strictly for license
+  boundaries. **No text, prompts, rules, or files** from
+  `remotion-best-practices` or Remotion documentation were copied or
+  redistributed into this repository. The Remotion runtime itself is never
+  vendored here; it is installed on demand into the user's shared data root
+  (`shared_remotion`) only after explicit approval
+  (`videoedit studio install --approve`), and organizations using Remotion must
+  review https://www.remotion.dev/docs/license for their own compliance.
+- **`LottieFiles/motion-design-skill`**: reviewed conceptually for general,
+  non-copyrightable animation craft principles (such as anticipation, overshoot,
+  velocity, stagger, and follow-through) only. It is **not** installed or bundled
+  as a competing skill, and **no text, templates, or files** were copied verbatim
+  or redistributed into this repository.
+
+---
+
 ## Summary
 
-No source files were copied verbatim from either upstream. Both projects
-contributed architectural ideas, credited above, which were reimplemented
-from scratch against this project's own schemas, CLI, and provider
-abstractions. Both upstream copyright notices are preserved in full above as
-required by their MIT licenses.
+No source files were copied verbatim from any upstream or external skill
+repository. `majedphotos/video-ad-editor` and `browser-use/video-use`
+contributed architectural ideas, credited above, which were reimplemented from
+scratch against this project's own schemas, CLI, and provider abstractions, with
+both MIT copyright notices preserved in full above. `heygen-com/hyperframes` is
+wrapped via its published CLI without vendoring source code, and `python-bidi`
+is consumed as a standard external pip dependency. The Remotion Execution
+Contract (`guidance/02_remotion.md` and `guidance/remotion_contract/*.md`) is
+100% original authoring with license boundaries documented in Section 5 above.

@@ -7,6 +7,7 @@ highly correlated -- the compositor interpolates between sampled masks.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,19 @@ from video_edit_agent.core.media import run
 from video_edit_agent.subject.detect import detect_mask
 
 DEFAULT_SAMPLE_FPS = 6.0
+
+
+def resolve_sample_fps(sample_fps: float | None = None) -> float:
+    """Normalize an optional sampling rate, defaulting to `DEFAULT_SAMPLE_FPS`."""
+    if sample_fps is None:
+        return DEFAULT_SAMPLE_FPS
+    try:
+        fps = float(sample_fps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("sample_fps must be a positive finite number") from exc
+    if isinstance(sample_fps, bool) or not math.isfinite(fps) or fps <= 0:
+        raise ValueError("sample_fps must be a positive finite number")
+    return fps
 
 
 @dataclass
@@ -56,14 +70,15 @@ def _extract_sampled_frames(source_path: Path, start: float, end: float, sample_
 
 
 def segment_clip(
-    source_path: Path, start: float, end: float, sample_fps: float = DEFAULT_SAMPLE_FPS
+    source_path: Path, start: float, end: float, sample_fps: float | None = DEFAULT_SAMPLE_FPS
 ) -> SegmentedClip:
     """Segments a subject out of a clip window. Raises
     SubjectDetectionUnavailable if the underlying model isn't installed --
     callers should catch this and skip behind-subject compositing entirely."""
-    frames = _extract_sampled_frames(source_path, start, end, sample_fps)
+    fps = resolve_sample_fps(sample_fps)
+    frames = _extract_sampled_frames(source_path, start, end, fps)
     if not frames:
-        return SegmentedClip(source_path=str(source_path), fps_sampled=sample_fps, frame_times=[], masks=[])
+        return SegmentedClip(source_path=str(source_path), fps_sampled=fps, frame_times=[], masks=[])
 
     frame_times: list[float] = []
     masks: list[np.ndarray] = []
@@ -72,4 +87,7 @@ def segment_clip(
         frame_times.append(timestamp)
         masks.append(result.mask)
 
-    return SegmentedClip(source_path=str(source_path), fps_sampled=sample_fps, frame_times=frame_times, masks=masks)
+    return SegmentedClip(source_path=str(source_path), fps_sampled=fps, frame_times=frame_times, masks=masks)
+
+
+__all__ = ["DEFAULT_SAMPLE_FPS", "SegmentedClip", "resolve_sample_fps", "segment_clip"]

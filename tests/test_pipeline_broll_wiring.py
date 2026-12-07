@@ -123,7 +123,7 @@ def test_brand_logo_reaches_the_render_plan_overlays(monkeypatch, stubbed_pipeli
     brand_loader.init_brand("acme", root=brands_root)
     logo_path = brands_root / "acme" / "logos" / "logo.png"
     logo_path.write_bytes(b"fake-png")
-    monkeypatch.setattr(pipeline_mod, "load_brand", lambda name, root=None: brand_loader.load_brand(name, root=brands_root))
+    monkeypatch.setattr(brand_loader, "DEFAULT_BRANDS_ROOT", brands_root)
     monkeypatch.setattr(pipeline_mod, "resolve_brand_logo", lambda brand, root=None: brand_loader.resolve_brand_logo(brand, root=brands_root))
 
     source_video = tmp_path / "source.mp4"

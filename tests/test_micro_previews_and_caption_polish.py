@@ -31,7 +31,7 @@ from video_edit_agent.review.schemas import TranscriptCorrection, UnresolvedTran
 def _brand(**overrides) -> Brand:
     data = {
         "name": "acme",
-        "colors": {"primary": "#0A3D62", "secondary": "#F1F2F6", "accent": "#E58E26"},
+        "colors": {"primary": "#123456", "secondary": "#F1F2F6", "accent": "#E58E26"},
         "typography": {"arabic": "Acme Arabic Sans", "latin": "Acme Sans"},
     }
     data.update(overrides)
@@ -128,7 +128,7 @@ def test_falls_back_to_width_balance_when_no_phrase_safe_break_exists():
 
 
 def test_engine_wrapper_is_phrase_aware():
-    words = _words(["ما", "تكونش", "آراء", "شخصية", "من", "صاحب", "البراند", "نفسه"])
+    words = _words(["ما", "تكونش", "آراء", "شخصية", "من", "صاحب", "المحل", "نفسه"])
     i = balanced_break_index(words, 18)
     assert i is not None
     assert words[i - 1].word != "من"  # never strands the preposition
@@ -204,7 +204,7 @@ def test_explicit_motif_is_drawn_and_unknown_or_accentless_ones_are_ignored(tmp_
     explicit = card(_brand(logo={"behavior": {"accent_style": "underline"}}))
     assert (explicit.accent_style, explicit.accent) == ("underline", "#E58E26")
     assert card(_brand(logo={"behavior": {"accent_style": "sparkles"}})).accent_style == "none"
-    no_accent = card(_brand(colors={"primary": "#0A3D62", "secondary": "#F1F2F6"},
+    no_accent = card(_brand(colors={"primary": "#123456", "secondary": "#F1F2F6"},
                             logo={"behavior": {"accent_style": "underline"}}))
     assert no_accent.accent_style == "none"
 

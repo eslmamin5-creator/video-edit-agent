@@ -21,7 +21,7 @@ W, H = 1080, 1920
 
 
 def _brand(**colors) -> Brand:
-    palette = {"primary": "#0A3D62", "secondary": "#8E44AD", "accent": "#F1C40F"}
+    palette = {"primary": "#123456", "secondary": "#6C3A9C", "accent": "#E5B80B"}
     palette.update(colors)
     return Brand.model_validate({"name": "acme", "colors": palette})
 
@@ -50,9 +50,9 @@ def test_contrast_ratio_matches_wcag_extremes():
 
 def test_brand_colour_on_a_similar_backdrop_is_rejected_for_a_contrasting_brand_colour():
     # secondary (purple) on a purple wall fails; the accent clears it
-    brand = _brand(secondary="#8E44AD")
-    t = plan_title_treatment(brand, "HOOK", W, H, analysis=_analysis("#5A30C0"))
-    assert t.foreground != "#8E44AD"
+    brand = _brand(secondary="#6C3A9C")
+    t = plan_title_treatment(brand, "HOOK", W, H, analysis=_analysis("#5A2E8A"))
+    assert t.foreground != "#6C3A9C"
     assert t.foreground_source == "brand.accent"
     assert t.contrast is not None and t.contrast >= MIN_CONTRAST
     assert t.plate_color is None
@@ -60,13 +60,13 @@ def test_brand_colour_on_a_similar_backdrop_is_rejected_for_a_contrasting_brand_
 
 def test_when_no_brand_colour_clears_the_bare_backdrop_a_brand_plate_is_used():
     t = plan_title_treatment(_brand(), "HOOK", W, H, analysis=_analysis("#6B3FE0"))
-    assert t.plate_color == "#0A3D62"
+    assert t.plate_color == "#123456"
     assert t.contrast is not None and t.contrast >= MIN_CONTRAST
 
 
 def test_every_chosen_pair_clears_the_ratio_and_uses_brand_or_neutral_colours_only():
     brand = _brand()
-    for wall in ("#6B3FE0", "#FFFFFF", "#000000", "#808080", "#0A3D62"):
+    for wall in ("#6B3FE0", "#FFFFFF", "#000000", "#808080", "#123456"):
         t = plan_title_treatment(brand, "HOOK", W, H, analysis=_analysis(wall))
         allowed = {brand.colors.primary, brand.colors.secondary, brand.colors.accent, "#FFFFFF", "#000000"}
         assert t.foreground in allowed
@@ -117,7 +117,7 @@ def test_no_analysis_is_conservative_top_band_on_a_plate():
 
 def test_outline_and_shadow_follow_brand_motion_avoid_list():
     brand = Brand.model_validate({
-        "name": "acme", "colors": {"primary": "#0A3D62", "secondary": "#8E44AD", "accent": "#F1C40F"},
+        "name": "acme", "colors": {"primary": "#123456", "secondary": "#6C3A9C", "accent": "#E5B80B"},
         "motion": {"avoid": ["text_outline", "text_shadow"]},
     })
     t = plan_title_treatment(brand, "HOOK", W, H, analysis=_analysis("#6B3FE0"))
@@ -127,9 +127,9 @@ def test_outline_and_shadow_follow_brand_motion_avoid_list():
 
 
 def test_brand_without_accent_never_invents_one():
-    brand = Brand.model_validate({"name": "acme", "colors": {"primary": "#0A3D62", "secondary": "#8E44AD"}})
+    brand = Brand.model_validate({"name": "acme", "colors": {"primary": "#123456", "secondary": "#6C3A9C"}})
     t = plan_title_treatment(brand, "HOOK", W, H, analysis=_analysis("#6B3FE0"))
-    assert t.foreground in {"#0A3D62", "#8E44AD", "#FFFFFF", "#000000"}
+    assert t.foreground in {"#123456", "#6C3A9C", "#FFFFFF", "#000000"}
     assert t.foreground_source != "brand.accent"
 
 
@@ -147,7 +147,7 @@ def test_director_attaches_the_treatment_to_the_hook_and_keeps_text():
     specs = build_motion_plan(edl, transcript, brand=_brand(), analysis=_analysis("#6B3FE0"))
     hook = specs[0]
     assert hook.text == "HOOK TEXT"
-    assert hook.extra["color"] != "#8E44AD"
+    assert hook.extra["color"] != "#6C3A9C"
     assert hook.extra["legibility"]["reasons"]
     # no brand -> renderer defaults, no invented treatment
     assert build_motion_plan(edl, transcript)[0].extra == {}

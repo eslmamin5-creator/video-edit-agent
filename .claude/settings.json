@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -c \"import os,pathlib,runpy; r=os.environ.get('CLAUDE_PROJECT_DIR','.'); p=pathlib.Path(r)/'scripts/claude_pretool_guard.py'; p=p if p.is_file() else pathlib.Path('scripts/claude_pretool_guard.py'); runpy.run_path(str(p),run_name='__main__')\""
+          }
+        ]
+      }
+    ]
+  }
+}

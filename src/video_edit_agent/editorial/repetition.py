@@ -30,8 +30,14 @@ def _similarity(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
-def find_repetition_groups(segments: list[Segment], threshold: float = 0.6) -> list[RepetitionGroup]:
+MAX_RETAKE_GAP_S = 20.0  # a re-recorded line comes right after the first attempt
+
+
+def find_repetition_groups(
+    segments: list[Segment], threshold: float = 0.6, max_gap_s: float = MAX_RETAKE_GAP_S
+) -> list[RepetitionGroup]:
     normalized = [(seg.id, _normalize(seg.text)) for seg in segments if seg.text.strip()]
+    by_id = {seg.id: seg for seg in segments}
     used: set[str] = set()
     groups: list[RepetitionGroup] = []
 
@@ -42,6 +48,8 @@ def find_repetition_groups(segments: list[Segment], threshold: float = 0.6) -> l
         for id_b, norm_b in normalized[i + 1:]:
             if id_b in used:
                 continue
+            if by_id[id_b].start - by_id[group[-1]].end > max_gap_s:
+                continue  # temporally unrelated: a later echo, not a retake
             if _similarity(norm_a, norm_b) >= threshold:
                 group.append(id_b)
                 used.add(id_b)

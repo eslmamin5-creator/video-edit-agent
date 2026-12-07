@@ -41,9 +41,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from video_edit_agent.core.config import TranscriptionConfig  # noqa: E402
-from video_edit_agent.language.dialect_guard import check_no_dialect_substitution  # noqa: E402
-from video_edit_agent.transcription.router import TranscriptionRouter  # noqa: E402
+from video_edit_agent.core.config import TranscriptionConfig
+from video_edit_agent.language.dialect_guard import check_no_dialect_substitution
+from video_edit_agent.transcription.router import TranscriptionRouter
 
 RECOMMENDED_SENTENCE = "أنا عايز أعمل الفيديو ده دلوقتي، بس مش عايز أغير الكلام."
 
@@ -58,7 +58,9 @@ def find_arabic_sapi_voice() -> str | None:
         "| ForEach-Object { $_.VoiceInfo.Name }"
     )
     try:
-        result = subprocess.run(["powershell", "-Command", ps], capture_output=True, text=True, timeout=15)
+        result = subprocess.run(
+            ["powershell", "-Command", ps], capture_output=True, text=True, timeout=15, check=False,
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     name = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""

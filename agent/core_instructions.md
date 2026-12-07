@@ -80,7 +80,38 @@ clarifying question rather than guessing. Don't expose internal CLI syntax
 in the answer unless it's actually useful to the user (e.g. they asked a
 technical question, or you're reporting the exact command you ran).
 
-## Transcript review is chat-first
+### Scope the edit to what was asked
+
+`videoedit edit` runs only the capabilities the request names. Read the
+request and pick the scope; do not widen it.
+
+| Request | Command | Runs |
+|---|---|---|
+| `قص السكتات بس` / "cut only the silences" | `videoedit edit <v> --do cut-pauses` | local speech timing, pause cut, export |
+| `نظف الفيديو الخام وشيل السكتات والتكرار والمحاولات الفاشلة` | `videoedit edit <v> --do cut-pauses,retakes` | pauses + semantic retake removal |
+| `اقطع أول 5 ثواني` / "cut the first 5 seconds" | `videoedit edit <v> --cut-first 5` | trim + export, **no ASR** |
+| `قص السكتات وحط كابشن` | `videoedit edit <v> --do cut-pauses,captions` | surgical + captions only |
+| designed scenes / B-roll / motion / "make it dynamic" | `videoedit edit <v> --scope creative` | full pipeline + Creative Director |
+| previous end-to-end behaviour | `videoedit edit <v> --scope legacy` | unchanged legacy flow |
+
+Surgical/content runs never start B-roll, motion graphics, the semantic
+headline, the Creative Director, reference analysis, Remotion/HyperFrames (HyperFrames: `--scope legacy` only),
+Gemini visual QA or brand treatments, and never replay approved creative
+locks. They use local ASR first (a cloud key alone does not select a cloud
+provider), write a NEW file under `edit/surgical/` (the original is never
+touched) with an EDL and a summary of what was removed, and `videoedit undo`
+steps back. "بس" means silences only: pass `--do cut-pauses`, which never removes a spoken phrase. Retake removal is a separate, explicit operation: similarity alone never removes speech, deliberate rhetorical repetition is kept, uncertain repeats are kept, and the summary (`semantic_cleanup`) lists every removed retake (range, text, retained alternative, reason) and every repetition preserved on purpose. `videoedit runtime` (and the one-line header of every scoped run)
+shows the loaded package path, build, ASR and FFmpeg, and warns when the
+current directory belongs to a different checkout than the imported code.
+
+## Transcript review is chat-first (`--scope legacy` / basic workflow only)
+
+> Scope (`--scope legacy` / basic workflow only): this section and the next one (`review-chat`, `review-plan`,
+> `review-approve`, `review-copy`) belong to the legacy / basic
+> workflow only. The creative path (`--scope creative`) never uses them: it
+> reviews through the Pass 3/4 gate (`review summary`, `moment present|approve
+> --user-quote`, `caption ...`, `full-review ...`) described in "Chat-first
+> review (creative scope)" below.
 
 After transcription the user reviews the transcript **in the conversation**,
 never by opening WAV/JSON/ASS files. Flow: transcribe -> show the transcript
@@ -92,7 +123,7 @@ to edit-plan review.
   message as typed** as the second argument for every later turn:
   `videoedit review-chat <edit dir> "<message>"`. Show the printed text in the
   chat as-is; there is no command syntax for the user to learn.
-- The user sees 1-based numbers (`[09] 00:32.82-00:34.74`), the current text,
+- The user sees 1-based numbers (`[09] 00:41.50-00:43.42`), the current text,
   a `Status:` line and the `Low-confidence:` words. Never show internal ids
   such as `s8`. The default view is suspicious-first; the user can ask for
   all segments, only suspicious ones, a range, specific numbers, next/previous.
@@ -121,7 +152,7 @@ to edit-plan review.
   recorded as a *proposed rewrite* (`proposed_copy`) and is never rendered
   until approved. Raw ASR is never used as hook copy.
 
-## Edit-plan / B-roll review is chat-first too
+## Edit-plan / B-roll review is chat-first too (`--scope legacy` / basic workflow only)
 
 Order: EDIT PLAN -> show the treatments in chat -> the user approves or
 changes -> decisions saved -> only then source/generate assets -> quality gate
@@ -130,10 +161,10 @@ the first time in a finished render. Generated B-roll is one treatment among
 several (stay on speaker, punch-in, kinetic typography, behind-subject text,
 motion graphic, local B-roll, generated B-roll, no treatment), never the default.
 
-- Decisions come from `review/broll_editorial.json`; `videoedit review-plan
-  <edit dir> --open [--settled TREATMENT=reason]` builds `review/edit_plan.json`
+- Decisions come from `review/broll_editorial.json`; `videoedit review-plan` (`--scope legacy` only)
+  `<edit dir> --open [--settled TREATMENT=reason]` builds `review/edit_plan.json`
   (slots already approved elsewhere, e.g. hook or punch-in, are settled and not
-  asked). Then pass the user's message as typed: `videoedit review-plan
+  asked). Then pass the user's message as typed (`--scope legacy` only): `videoedit review-plan
   <edit dir> "<message>"` and show the printed text as-is (no JSON/EDL).
 - Understood: `1 موافق`, `2 خليه speaker`, `3 بدل generated اعمله motion
   graphic`, `4 استخدم B-roll محلي`, `5 اختار الخيار B` / `5 النص: <text>`,
@@ -154,8 +185,12 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
 - `core/` — config layering, media (ffmpeg subprocess wrapper), schemas
   (`Transcript`/`Segment`/`Word`, `EDL`/`EDLClip`), pipeline orchestration,
   capability detection.
-- `transcription/` — provider ABC + router with no-key fallback chain
-  (Gemini → ElevenLabs → local Faster-Whisper → openai-whisper → whisper.cpp).
+- `transcription/` — provider ABC + router, **local-first**: scoped runs
+  (`surgical` / `content` / `creative`) try local Faster-Whisper first (then
+  openai-whisper → whisper.cpp) and reach a cloud provider only when no local
+  one can run. Cloud providers (Gemini, ElevenLabs) are optional; a cloud key
+  alone never selects a cloud provider automatically. Only the unchanged
+  `--scope legacy` pipeline still follows the configured `transcription.priority`.
 - `editorial/` — silence/repetition/false-start detection → `build_edl()`.
 - `captions/` — Arabic-aware ASS/SRT generation (RTL shaping, karaoke word
   highlight, safe-zone margins).
@@ -179,6 +214,10 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
   advanced MG art direction. B-roll *planning* (candidate discovery) can run
   by default; actual B-roll generation still requires explicit review
   approval (`review_state.json`'s `broll_generation_approved`).
+  The SFX freeze is about blind automatic sound in the legacy pipeline; it
+  does not forbid deliberate, reviewed sound planning in the creative path
+  (`--scope creative`): voice clarity first, licensed or user/brand-supplied
+  SFX/music only when the brief calls for it, silence stays a valid choice.
 
 ## Conventions to follow
 
@@ -218,3 +257,225 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
 - Don't rename the project away from the neutral `video-edit-agent` /
   `videoedit` names, and never introduce a client/company name into the
   codebase — see `core/config.py` for the one place branding is configured.
+
+## Creative-intent routing: Adaptive Visual Creative Director
+
+For a **creative** request (`--scope creative`: a designed / branded /
+reference-driven video, "make it dynamic", visual or motion direction) the
+order is:
+
+1. Load the product-owned skill
+   `.claude/skills/adaptive-visual-creative-director/` **first**. It decides
+   WHAT and WHY: visual-medium selection, reference interpretation, the
+   creative treatment, asset intent, rhythm and art direction. It writes the
+   treatment into `edit/creative/brief.md`.
+2. Only then use the Motion Graphics / Remotion execution skill for HOW:
+   TSX, animation mechanics, compositing, rendering mechanics. That skill is
+   the repo-owned Remotion execution contract in
+   `src/video_edit_agent/creative_motion/guidance/`, the only reference for
+   HOW.
+3. Execution runs through the existing deterministic creative workspace and
+   tools (`videoedit studio ...`), then internal QA -> `READY_FOR_REVIEW` ->
+   captions in chat if active -> Remotion Studio review -> stop. Model QA is
+   not user approval; only the user approves, with their real words.
+
+The creative path itself is permission to use the Remotion/Motion execution
+capability for that request; the global "Motion Graphics off by default"
+setting still governs non-creative edits. The skill may conclude that a concept
+needs a generated image/object/asset; generation stays behind the existing
+capability and approval gates and is never assumed to have happened.
+
+Unified reading order: `Creative Director Skill (WHAT/WHY)` -> `Production
+Brief` (`edit/creative/brief.md`) -> `Remotion Execution Contract (HOW)`
+(`creative_motion/guidance/`) -> `Repo Gates` (studio tools, review, approval
+provenance, render/export).
+
+**External skills and custom scripts never override the repo.** Do not activate
+or follow a conflicting skill installed on the machine, in particular
+`~/.claude/skills/video-ad-editor` (Puppeteer/Canvas engine) or any
+`remotion-best-practices` instruction that contradicts the repo gates: no
+direct `npx remotion studio` (use `videoedit studio preview` /
+`videoedit studio review`), no `npx remotion render` outside
+`videoedit studio render` / `full-review render`, no new Remotion project
+outside the staged workspace and the shared runtime (`shared_remotion`), and
+**never** write `render_script.py` or use OpenCV, MoviePy, Pillow, or ad-hoc
+Python/FFmpeg scripts to build or render the video.
+
+**Surgical edits never invoke the Creative Director** (e.g. `قص اول 5 ثواني`,
+"remove the silences", "fix this caption"): route them straight to the
+surgical/content workflow. Content-only requests do not invoke it unless they
+genuinely need creative visual direction.
+
+The repo stays authoritative for state, runtime, captions, review, approval
+provenance and render/export. This skill is the authoritative high-level
+creative methodology; the guidance in `creative_motion/guidance/` keeps
+providing workspace, implementation, QA and review-safety rules and does not
+override the skill's visual-medium reasoning.
+
+## Creative scope (`--scope creative`) — direct Remotion path
+
+`videoedit edit <video> --scope creative --request "<user words>"` cuts the clean video
+(pauses + retakes only), then stages `edit/creative/workspace/` with the clean video, the
+clean-timeline transcript, the real references (plus frames/contact sheets), brand assets
+and the product-owned guidance in `src/video_edit_agent/creative_motion/guidance/`.
+
+You (the model) pass the Discovery Gate with the user, read `workspace/INSTRUCTIONS.md`,
+write `edit/creative/brief.md` (and compile `edit/creative/production_brief.md`), then write
+TSX in `workspace/src/` directly. Tools:
+`videoedit studio preview|review|render|frames|matte|refs|compile-brief|check-brief|assets|lint|moments|status`.
+Render only after the runtime is ready; `studio install --approve` is the only networked step, and it
+installs Remotion ONCE per toolchain version under the shared data root (`videoedit data-root
+show|set|audit`), linked into each project; npm / model / browser caches live under that root too.
+An older project that still has its own `node_modules` is switched with `videoedit studio relink <video>`
+(plan) / `--apply`: no download; its folder is moved to `creative/_runtime_backup/` and stays recoverable.
+Check rendered frames yourself and revise. User direction outranks inferred choices; never
+translate or formalize spoken Arabic. `--scope legacy` keeps the old StyleDNA/Creative Director
+pipeline; the two are never mixed.
+
+Four hard creative guardrails apply on every `--scope creative` run:
+
+1. **No Custom Render Scripts:** It is strictly forbidden to write `render_script.py` or any custom Python/shell rendering script, or to use OpenCV (`cv2`), MoviePy, Pillow (`PIL`), or ad-hoc FFmpeg filter scripts to construct or composite the video. All creative editing runs exclusively through `videoedit studio` and Remotion TSX inside `edit/creative/workspace/`.
+2. **Mandatory Discovery Gate:** Before creating any production artifacts (`brief.md`, `production_brief.md`, `moments.json`, staged/generated assets) or writing any Remotion TSX, ask the user **2–4 short, clear, plain-language (non-technical) questions** in the user's language (covering what is not yet specified: target goal/platform, desired on-screen appearance/visual presence, and any preferred assets, brand elements, or highlight keywords) and **STOP and wait for the user's answer**.
+3. **Interactive Browser Preview Gate:** Never run a final `videoedit studio render` (full-video render / `--full-quality` / `full-review render`) before running `videoedit studio preview <video>` (alias of `videoedit studio review <video>`), sharing the `http://localhost:<port>` link with the user so they can scrub and request interactive edits in the browser, and receiving the user's explicit approval (`--user-quote`) to render.
+4. **Sound Staging & Anti-Pattern Discipline:** Stage all secondary sound effects and music assets exclusively via `stage_audio_assets` (under `workspace/public/sfx/` and tracked in the manifests) and verify every rendered mix with `check_voice_clarity`. Never repeat the same `pop` or `whoosh` on every word or text entrance as a mechanical/robotic pattern; apply intentional dynamic variation, meaningful rests, and—when fitting the reference's spirit—a supportive, properly ducked musical or ambient layer while preserving voice clarity above all else.
+
+## Chat-first review (creative scope)
+
+The user reviews **in chat**. Never send them to `moments.json`, caption JSON or preview folders. You talk
+to them; the repository stores state and offers thin actions. The tools never parse prose: you resolve what
+the user means and pass an id, a visible number, `first`/`last`, or a time (`00:37`).
+
+Present with `videoedit review summary <video>` (CAPTIONS reviewed x/y, CREATIVE approved/needs
+revision/pending/rejected, BLOCKERS) and `videoedit review moments <video>` (numbered in time order, range,
+concept, why, status, `PREVIEW` mp4 and representative `IMAGE` stills). The MP4 is authoritative for motion;
+stills are only orientation. Show the stills, say what the moment does in plain words, ask for feedback.
+
+| User says | You do |
+|---|---|
+| "الأول ممتاز" | `moment present <video> 1` if not yet presented, then `moment approve <video> 1 --user-quote "<their exact words>"` |
+| "التاني النص كبير قوي" | `moment note <video> 2 "<their words>" --user-quote "<their exact words>"`, edit that moment's TSX, `studio render --moment <id>`, present the new stills, wait |
+| "شيل المشهد عند 00:40" | `moment remove <video> 00:40`, remove its TSX |
+| "مش عاجبني آخر مشهد" | `moment reject <video> last`, or `note` if they want it changed |
+| "غير الكابشن عند 00:23 إلى ..." | `caption revise <video> 00:23 "<exact text>" --user-quote "<their words>"` |
+| "الأول تمام، غير التاني إلى ..." | `caption approve <video> 1 --user-quote "<their words>"`, `caption revise <video> 2 "<exact text>" --user-quote "<their words>"` |
+| "الكابشن ده تمام" / "كل الكابشنز تمام" | `caption approve <video> <id> --user-quote "..."` / `caption approve-all <video> --user-quote "..."` |
+| "ارجع الكابشن زي ما كان" | `caption reset <video> <id>` |
+| changed their mind | `moment reopen <video> <ref>` |
+
+Rules:
+- Revision is yours: edit TSX, render **only that moment**, present again, await approval. No tool changes a
+  design for you, and there is no "make text smaller" action.
+- Captions exist only if `caption_blocks.json` exists (`caption build` activates them from the transcript).
+  `caption revise` changes the displayed text only; the verbatim transcript is never edited and spoken Arabic
+  is never translated or formalized. Low confidence is marked only where word confidences are actually known.
+- **Displayed captions are authoritative for rendering.** Every `caption revise|reset|build` regenerates
+  `workspace/public/captions.json` (id, start, end, `text` = the displayed text, `verbatim`, `edited`), and every
+  `studio render` refreshes it first. Compositions must render captions from that file's `text`, never from
+  `transcript.json` or hard-coded strings; spoken dialect stays verbatim unless the user supplied the edit. A
+  caption edit therefore reaches the next targeted render without touching the transcript.
+- Approvals are bound to **that moment's own dependencies**, not the whole workspace: its TSX declarations and
+  what they reference (helpers, kit components), the lines that place it on the timeline, the assets it
+  mentions, the clean video, and the displayed caption edits inside its time range. Editing, re-rendering or
+  re-captioning one moment leaves the others approved. A changed dependency returns only that moment to
+  PENDING (`approval invalidated`): say so and ask again. A new preview of a reviewed moment is a new revision
+  that needs a fresh look. If a moment's code cannot be matched to its id (components named differently), register
+  its files with `studio render <video> --moment <id> --files src/a.tsx,src/kit.tsx`; otherwise it depends on
+  all of `src/`.
+- `moment remove` takes a moment out of the plan for good: it no longer blocks anything. A **rejected** moment
+  still in the plan stays a blocker until it is revised, reopened or removed.
+- **Human gates (hard).** Approval is the USER's act, enforced in state: `moment approve`, `full-review allow` and
+  `full-review approve` are refused without `--user-quote` (their actual words) and, for approvals, without a
+  presentation receipt (`moment present` / `full-review present`) for the exact current revision. Flow: render ->
+  internal QA -> READY_FOR_REVIEW (does not count toward blockers=0) -> PRESENT -> **stop and wait for the user's
+  message** -> their explicit words -> USER_APPROVED. A source change makes the receipt and the approval stale.
+  Never simulate "approving honestly", never write notes "as the user", never invent a quote, and never treat a
+  good render as approval. A note without `--user-quote` is recorded as your own note, not feedback. (A CLI cannot
+  prove who typed; the guarantee is auditable, enforceable state, and the quote is the record.)
+- **Captions are PRESENTED, never silently approved.** If the decision is INCLUDE you MUST show the blocks in
+  chat: run `caption present <video>` and paste its output (`[01] 00:01.20–00:03.40 "..."`, ids and times stay
+  stable across edits), then stop. The user answers in their own words ("الأول تمام، غير التاني إلى ...");
+  only then `caption approve|revise ... --user-quote`. Approval is refused without a presentation receipt for
+  the current blocks and without the quote; INCLUDE keeps a blocker until the blocks were presented. Edits are
+  display-only: transcript and `caption_blocks.json` stay byte-identical, `public/captions.json` regenerates,
+  and only the moments whose time range holds the edited caption go stale.
+- **Studio is the user's interactive browser preview surface; chat is the approval surface.** After internal QA and
+  screenshots in chat, run `videoedit studio preview <video>` (alias of `videoedit studio review <video>`; add
+  `--open` to open the browser, `--stop` to end it) and present the `http://localhost:<port>` URL to the user BEFORE
+  any final render. It starts Remotion Studio locally on the project's workspace and shared runtime, prints the
+  `localhost` URL so the user can scrub and request interactive adjustments in the browser, and renders nothing,
+  installs nothing and changes no review state. Watching it is NOT approval: the user's feedback and explicit render
+  approval come back in chat, and only their explicit words make USER_APPROVED. Internal model visual QA never
+  substitutes for them.
+- **Caption decision first.** Record INCLUDE / EXCLUDE / ASK_USER with a short reason via `caption-decision set`
+  (`caption-decision recommend` gives a starting input from reference evidence). Undecided or unanswered
+  ASK_USER blocks creative review from reaching zero blockers; INCLUDE needs built caption blocks.
+- **Treatment discipline.** The brief carries a reference-grammar audit (USE / ADAPT / DO NOT USE with reasons,
+  plus a contradiction check) and a stronger-idea check per beat (label/chip/box/count/question mark? find a
+  stronger semantic idea, or say the simplicity is intentional). See `guidance/03_brief_and_qa.md`.
+- Moment approval is **not** whole-video approval. Nothing is "final" until the user explicitly approves the
+  full review render.
+
+Full render gate: never start a final `videoedit studio render` or a 20–30 minute full render because a scene
+changed, and never run a final render before `videoedit studio preview <video>` has been started and its
+`http://localhost:<port>` URL shared with the user for interactive browser review. Work with targeted moment
+previews first, then open `videoedit studio preview <video>`. When BLOCKERS is 0 and the user has reviewed the
+interactive browser preview, **report and ask** ("كل المشاهد معتمدة. أعمل النسخة الكاملة للمراجعة؟"). Only
+after the user clearly says yes: `full-review allow <video>` then `full-review render <video>`; both refuse
+while blockers remain, and a change after permission voids it. Each render is a new
+`full_review_vNNN.mp4` (with its sources archived); earlier versions are never overwritten. Present it, and
+run `full-review present <video>`, **stop**, and only on the user's explicit whole-video approval run
+`full-review approve <video> --user-quote "<their exact words>"`. `full-review allow` likewise takes
+`--user-quote` (their yes to the full render).
+
+## Conversation-first operation (Pass 4)
+
+The user never runs commands. You do, from what they say. They should never need to know Python, Git, Remotion,
+FFmpeg, worktrees, JSON, scope flags, environment variables, `moments.json`, caption files or source hashes.
+Say "كابشن", "مشهد", "النسخة الكاملة" — not file names or flags.
+
+**Entry.** "Use this folder / استخدم الفولدر ده" → `videoedit open <folder>`. It inspects (read-only), classifies
+source / references / brand / script / guides, skips earlier output (`edit/`, `output/`, `renders/`…), and lists
+choices instead of guessing when several videos could be the source. It never moves, copies or deletes anything.
+`videoedit status` is the single status view (PROJECT / RUNTIME / EDIT STATE + the next step); `videoedit check`
+is what is ready for basic vs creative editing; `videoedit guide` is the short list of things to say. With no
+argument `open`/`status` use the last project, so a returning user does not repeat the path.
+
+**Intent → scope (your judgment; code only executes it).**
+
+| User says | Run |
+|---|---|
+| "قص أول 5 ثواني" / trim | `edit <video> --scope surgical --cut-first 5` (no ASR, no creative setup) |
+| "قص السكتات بس" | `edit <video> --scope surgical --do cut-pauses` |
+| "نظف الفيديو الخام" | `edit <video> --scope surgical` (pauses + semantic retakes; rhetorical repetition kept) |
+| "قص السكتات وحط كابشن" | `edit <video> --scope content` |
+| "اعمل مونتاج زي الريفرنس" / designed motion | `edit <video> --scope creative --request "<verbatim>"` |
+| "ارجع" | `undo <video>` |
+
+`edit` also accepts the project folder; one plausible source resolves automatically, several are listed (exit 2).
+Never add creative setup, references, Gemini or captions to a request that did not ask for them.
+
+**First run / dependencies.** `edit` checks before any expensive work. Basic editing needs FFmpeg (+ the local
+speech model only when it must listen). Creative editing additionally needs Node/npm, Remotion (installed once
+per toolchain version under the shared data root (`videoedit data-root`) and linked into each workspace, with
+approval) and a browser. Nothing is installed or downloaded silently:
+a missing speech model stops with a plain message; only after the user agrees, re-run with
+`--allow-model-download` (or `videoedit check --fetch-asr-model`). Creative requests surface their setup
+requirement up front, never mid-render.
+
+**Reporting.** Answer in the user's dialect in one or two sentences ("خلصت الـFirst Cut. شلت 8 سكتات بإجمالي
+6.4 ثانية. الفيديو بقى 47.5 ثانية. الأصل ما اتغيرش."), say what needs their review ("عندي 5 مشاهد محتاجة
+مراجعتك"), and offer undo. Technical details stay in the command output for troubleshooting.
+
+**Failures.** Say what failed, that the original is safe, whether finished work was kept, and the one next
+action. A partial render is never presented as finished (a failed full render is set aside as
+`failed_full_review_vNNN.mp4`).
+
+**Final export.** Only after the user approves the whole video: `full-review approve <video>`. It validates the
+render (playable video stream, audio present unless intentionally silent, duration matches what was reviewed)
+BEFORE recording approval, then writes `edit/final.mp4` + `edit/final.json`. An earlier different final is kept
+in `edit/final_history/`; every full-review revision is kept; the original is never a destination. No
+social publishing.
+
+**Resume.** `status` shows where the project stands (first cut, caption and moment approvals, stale states,
+latest full review, final). Do not redo completed expensive work: a valid full review for the current sources is
+reused; only a changed dependency invalidates it.

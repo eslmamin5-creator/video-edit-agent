@@ -13,9 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
-from video_edit_agent.core.media import content_hash, run
+from video_edit_agent.core.media import content_hash, probe, run
 from video_edit_agent.core.schemas import EDL, EDLClip
+from video_edit_agent.creative_motion.frames import spread_times
 from video_edit_agent.subject import mask_cache
 from video_edit_agent.subject.detect import SubjectDetectionUnavailable
 from video_edit_agent.subject.refine import (
@@ -26,7 +28,12 @@ from video_edit_agent.subject.refine import (
     stabilize_temporal,
     to_canvas,
 )
-from video_edit_agent.subject.segment import DEFAULT_SAMPLE_FPS, SegmentedClip, segment_clip
+from video_edit_agent.subject.segment import (
+    DEFAULT_SAMPLE_FPS,
+    SegmentedClip,
+    resolve_sample_fps,
+    segment_clip,
+)
 from video_edit_agent.subject.track import MaskTrack
 
 MIN_USABLE_CONFIDENCE = 0.05
@@ -44,7 +51,7 @@ def plan_behind_subject_overlay(
     start: float,
     end: float,
     cache_dir: Path,
-    sample_fps: float = DEFAULT_SAMPLE_FPS,
+    sample_fps: float | None = DEFAULT_SAMPLE_FPS,
 ) -> CompositingPlan:
     """Attempt to build a behind-subject compositing plan for a clip window.
 
@@ -53,6 +60,7 @@ def plan_behind_subject_overlay(
     - ffmpeg frame extraction failed / clip window is degenerate
     - the resulting masks are essentially empty (no subject detected)
     """
+    sample_fps = resolve_sample_fps(sample_fps)
     cached = mask_cache.load(cache_dir, source_path, start, end, sample_fps)
     if cached is not None and cached.masks:
         clip = cached
@@ -132,10 +140,11 @@ def _cutout_cache_path(
 
 
 def load_subject_clip(
-    source_path: Path, start: float, end: float, cache_dir: Path, sample_fps: float = DEFAULT_SAMPLE_FPS,
+    source_path: Path, start: float, end: float, cache_dir: Path, sample_fps: float | None = DEFAULT_SAMPLE_FPS,
 ) -> SegmentedClip | None:
     """The sampled subject masks for a source window (cached). None when
     segmentation is unavailable, extracts nothing, or finds no confident subject."""
+    sample_fps = resolve_sample_fps(sample_fps)
     clip = mask_cache.load(cache_dir, source_path, start, end, sample_fps)
     if clip is None or not clip.masks:
         try:
@@ -216,7 +225,7 @@ def render_subject_cutout(
     start: float,
     end: float,
     cache_dir: Path,
-    sample_fps: float = DEFAULT_SAMPLE_FPS,
+    sample_fps: float | None = DEFAULT_SAMPLE_FPS,
     output_fps: float = 30.0,
     output_size: tuple[int, int] | None = None,
     refine: bool = False,
@@ -238,6 +247,7 @@ def render_subject_cutout(
     fails, or no usable mask was found -- callers must fall back to a plain
     foreground overlay (spec section 26) and log the fallback.
     """
+    sample_fps = resolve_sample_fps(sample_fps)
     if end <= start:
         return None
 
@@ -309,3 +319,229 @@ def render_subject_cutout(
             return None
 
     return out_path
+
+
+@dataclass
+class MatteEdgeQAResult:
+    qa_sheet_path: Path
+    timestamps_s: list[float]
+    frame_count: int
+    background_modes: tuple[str, ...] = ("original", "checkerboard", "magenta")
+
+
+def _qa_label_font(thumb_width: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    size = max(11, min(18, thumb_width // 24))
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _draw_panel_label(
+    draw: ImageDraw.ImageDraw,
+    panel_x: int,
+    panel_w: int,
+    panel_h: int,
+    text: str,
+    font: ImageFont.ImageFont | ImageFont.FreeTypeFont,
+) -> None:
+    if not text or panel_w < 8 or panel_h < 8:
+        return
+    margin = min(6, max(2, panel_w // 20), max(2, panel_h // 20))
+    pad_x = 5
+    pad_y = 3
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    text_w = max(1, right - left)
+    text_h = max(1, bottom - top)
+    x0 = panel_x + margin
+    y0 = margin
+    x1 = min(panel_x + panel_w - 2, x0 + text_w + 2 * pad_x)
+    y1 = min(panel_h - 2, y0 + text_h + 2 * pad_y)
+    if x1 <= x0 or y1 <= y0:
+        return
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=4, fill=(14, 14, 18))
+    draw.text((x0 + pad_x - left, y0 + pad_y - top), text, fill=(248, 248, 248), font=font)
+
+
+def composite_matte_qa_row(
+    source_rgb: np.ndarray,
+    matte_rgba: np.ndarray,
+    *,
+    label: str = "",
+    thumb_width: int = 360,
+    checker_size: int = 16,
+    magenta_rgb: tuple[int, int, int] = (255, 0, 255),
+) -> Image.Image:
+    """Build a 3-panel RGB QA strip: `[Original | Checkerboard | Magenta]`."""
+    if thumb_width < 1:
+        raise ValueError("thumb_width must be >= 1")
+    if checker_size < 1:
+        raise ValueError("checker_size must be >= 1")
+
+    src_img = Image.fromarray(np.asarray(source_rgb, dtype=np.uint8)).convert("RGB")
+    matte_img = Image.fromarray(np.asarray(matte_rgba, dtype=np.uint8)).convert("RGBA")
+
+    src_w, src_h = src_img.size
+    thumb_h = max(1, round(src_h * thumb_width / max(1, src_w)))
+    target_size = (thumb_width, thumb_h)
+    if src_img.size != target_size:
+        src_img = src_img.resize(target_size, Image.Resampling.LANCZOS)
+    if matte_img.size != target_size:
+        matte_img = matte_img.resize(target_size, Image.Resampling.BILINEAR)
+
+    matte_f = np.asarray(matte_img, dtype=np.float32)
+    fg_rgb = matte_f[:, :, :3]
+    alpha = matte_f[:, :, 3:4] / 255.0
+
+    yy = np.arange(thumb_h)[:, None] // checker_size
+    xx = np.arange(thumb_width)[None, :] // checker_size
+    checker_gray = np.where(((yy + xx) % 2) == 0, 220.0, 60.0).astype(np.float32)
+    checker_bg = np.repeat(checker_gray[:, :, None], 3, axis=2)
+
+    magenta_bg = np.empty((thumb_h, thumb_width, 3), dtype=np.float32)
+    magenta_bg[:, :, 0] = float(magenta_rgb[0])
+    magenta_bg[:, :, 1] = float(magenta_rgb[1])
+    magenta_bg[:, :, 2] = float(magenta_rgb[2])
+
+    on_checker = np.clip(np.rint(fg_rgb * alpha + checker_bg * (1.0 - alpha)), 0, 255).astype(np.uint8)
+    on_magenta = np.clip(np.rint(fg_rgb * alpha + magenta_bg * (1.0 - alpha)), 0, 255).astype(np.uint8)
+
+    row = Image.new("RGB", (thumb_width * 3, thumb_h))
+    row.paste(src_img, (0, 0))
+    row.paste(Image.fromarray(on_checker, mode="RGB"), (thumb_width, 0))
+    row.paste(Image.fromarray(on_magenta, mode="RGB"), (thumb_width * 2, 0))
+
+    draw = ImageDraw.Draw(row)
+    font = _qa_label_font(thumb_width)
+    orig_label = f"orig {label}".strip()
+    for panel_idx, panel_label in enumerate((orig_label, "checkerboard", "magenta")):
+        _draw_panel_label(draw, panel_idx * thumb_width, thumb_width, thumb_h, panel_label, font)
+    return row
+
+
+def _extract_matte_rgba_frame(matte_video: Path, timestamp: float, out_png: Path) -> bool:
+    """Extract one RGBA frame from `matte_video` at `timestamp`.
+
+    For `.webm` VP9 alpha files, `-c:v libvpx-vp9` must precede `-i` so ffmpeg
+    decodes the alpha plane (`yuva420p` -> `rgba`); falls back to standard
+    decode for non-webm inputs or if `libvpx-vp9` fails.
+    """
+    t_str = f"{max(0.0, timestamp):.3f}"
+    attempts: list[list[str]] = []
+    if matte_video.suffix.lower() == ".webm":
+        attempts.append(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-ss", t_str, "-c:v", "libvpx-vp9", "-i", str(matte_video),
+                "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
+            ]
+        )
+    attempts.append(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-ss", t_str, "-i", str(matte_video),
+            "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
+        ]
+    )
+    for cmd in attempts:
+        proc = run(cmd, timeout=60)
+        if proc.returncode == 0 and out_png.is_file():
+            return True
+    return False
+
+
+def build_matte_edge_qa_sheet(
+    source_video: Path,
+    matte_video: Path,
+    out_path: Path,
+    *,
+    start: float = 0.0,
+    end: float | None = None,
+    count: int = 4,
+    thumb_width: int = 360,
+    checker_size: int = 16,
+    magenta_rgb: tuple[int, int, int] = (255, 0, 255),
+) -> MatteEdgeQAResult:
+    """Build a multi-row JPEG contact sheet inspecting matte edges against
+    original, high-contrast checkerboard, and magenta backgrounds."""
+    source_video = Path(source_video)
+    matte_video = Path(matte_video)
+    out_path = Path(out_path)
+
+    if not source_video.exists():
+        raise FileNotFoundError(f"source_video not found: {source_video}")
+    if not matte_video.exists():
+        raise FileNotFoundError(f"matte_video not found: {matte_video}")
+    if count < 1:
+        raise ValueError("count must be >= 1")
+
+    if end is not None:
+        if end <= start:
+            raise ValueError("end must be greater than start")
+        duration = float(end - start)
+    else:
+        duration = float(probe(matte_video).duration)
+
+    max_offset = max(duration - 0.04, 0.0)
+    raw_offsets = spread_times(duration, count)
+    offsets = [max(0.0, min(float(t), max_offset)) for t in raw_offsets]
+
+    rows: list[Image.Image] = []
+    extracted_times: list[float] = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        for idx, offset_t in enumerate(offsets):
+            src_t = max(0.0, start + offset_t)
+            matte_png = tmp_dir / f"matte_{idx:03d}.png"
+            src_png = tmp_dir / f"src_{idx:03d}.png"
+
+            if not _extract_matte_rgba_frame(matte_video, offset_t, matte_png):
+                continue
+
+            src_proc = run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-ss", f"{src_t:.3f}", "-i", str(source_video),
+                    "-frames:v", "1", str(src_png),
+                ],
+                timeout=60,
+            )
+            if src_proc.returncode != 0 or not src_png.is_file():
+                continue
+
+            with Image.open(src_png) as src_im:
+                src_rgb = np.array(src_im.convert("RGB"))
+            with Image.open(matte_png) as matte_im:
+                matte_rgba = np.array(matte_im.convert("RGBA"))
+
+            rows.append(
+                composite_matte_qa_row(
+                    src_rgb,
+                    matte_rgba,
+                    label=f"t={src_t:.2f}s",
+                    thumb_width=thumb_width,
+                    checker_size=checker_size,
+                    magenta_rgb=magenta_rgb,
+                )
+            )
+            extracted_times.append(round(src_t, 3))
+
+    if not rows:
+        raise RuntimeError(f"No frame pairs could be extracted from {source_video} and {matte_video}")
+
+    total_w = rows[0].width
+    total_h = sum(r.height for r in rows)
+    sheet = Image.new("RGB", (total_w, total_h))
+    y_cursor = 0
+    for row in rows:
+        sheet.paste(row, (0, y_cursor))
+        y_cursor += row.height
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path, format="JPEG", quality=90)
+    return MatteEdgeQAResult(
+        qa_sheet_path=out_path,
+        timestamps_s=extracted_times,
+        frame_count=len(rows),
+    )

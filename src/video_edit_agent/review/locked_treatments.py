@@ -22,13 +22,27 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from video_edit_agent.advanced import label_safety
+from video_edit_agent.advanced.spec import (
+    COMPOSITION_MULTI_STATE,
+    ELEMENT_FORMS,
+    ELEMENT_ROLES,
+    ROLE_ACTIVE,
+    SPEAKER_MODES,
+    TRANSITIONS,
+    AdvancedShotSpec,
+)
+from video_edit_agent.advanced.spec import TREATMENT_TYPE as TREATMENT_ADVANCED
+from video_edit_agent.creative.models import DynamicCreativeScene
+
 LOCK_FILENAME = "locked_treatments.json"
 RENDERER_VERSION = "1.5.3"
 SCHEMA_VERSION = 1
 
 TREATMENT_HEADLINE = "lower_subject_semantic"
 TREATMENT_BEHIND = "behind_subject_text"
-LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND)
+TREATMENT_DYNAMIC = "dynamic_creative_scene"
+LOCKABLE_TREATMENTS = (TREATMENT_HEADLINE, TREATMENT_BEHIND, TREATMENT_ADVANCED, TREATMENT_DYNAMIC)
 
 APPROVED = "approved"
 PENDING = "pending_review"
@@ -137,6 +151,8 @@ class LockedTreatment(BaseModel):
     end: float
     headline: HeadlineRecipe | None = None
     behind: BehindSubjectRecipe | None = None
+    advanced: AdvancedShotSpec | None = None  # v0.2.4 `advanced_explainer_shot` recipe (omitted from JSON when unused)
+    dynamic: DynamicCreativeScene | None = None  # v0.2.4 Phase C generated scene (omitted from JSON when unused)
     brand_tokens: dict[str, Any] = Field(default_factory=dict)
     renderer_version: str = RENDERER_VERSION
     locked_from_preview: bool = True
@@ -149,7 +165,11 @@ class LockedTreatment(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
     @property
-    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | None:
+    def recipe(self) -> HeadlineRecipe | BehindSubjectRecipe | AdvancedShotSpec | DynamicCreativeScene | None:
+        if self.treatment_type == TREATMENT_ADVANCED:
+            return self.advanced
+        if self.treatment_type == TREATMENT_DYNAMIC:
+            return self.dynamic
         return self.headline if self.treatment_type == TREATMENT_HEADLINE else self.behind
 
     @property
@@ -193,6 +213,11 @@ def serialize(store: LockStore) -> str:
     data = ordered.model_dump(mode="json")
     if not data.get("history"):
         data.pop("history", None)  # a project that never revised keeps the exact bytes it always had
+    for entry in [*data.get("locks", []), *data.get("history", [])]:
+        if entry.get("advanced") is None:
+            entry.pop("advanced", None)  # v0.2.3 lock files stay byte-identical
+        if entry.get("dynamic") is None:
+            entry.pop("dynamic", None)  # Phase A/B lock files stay byte-identical
     return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
@@ -325,6 +350,11 @@ def parse_revision(request: str) -> tuple[Operation, float] | None:
 def apply_revision(store: LockStore, treatment_id: str, request: str, *, frame_height: int = 1920, frame_width: int = 1080) -> LockedTreatment:
     """Applies one revision request to the treatment's draft recipe. The result is `pending_review`: render a new
     micro-preview from it, then `approve_from_preview` (or `reject`)."""
+    current = store.get(treatment_id)
+    if current is not None and current.treatment_type == TREATMENT_ADVANCED:
+        from video_edit_agent.advanced.revision import apply_advanced_revision
+
+        return apply_advanced_revision(store, treatment_id, request)
     parsed = parse_revision(request)
     if parsed is None:
         raise ValueError(f"unrecognised revision request: {request!r}")
@@ -400,6 +430,16 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
     if r is None:
         problems.append("locked recipe is missing for its treatment type")
         return problems
+    if isinstance(r, DynamicCreativeScene):
+        problems += _validate_dynamic(r, lock)
+        if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
+            problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+        return problems
+    if isinstance(r, AdvancedShotSpec):
+        problems += _validate_advanced(r, lock, total_duration)
+        if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
+            problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+        return problems
     if r.font_px <= 0:
         problems.append("locked font size is not positive")
     if isinstance(r, HeadlineRecipe):
@@ -424,6 +464,122 @@ def validate_lock(lock: LockedTreatment, *, total_duration: float | None = None,
             problems.append("locked text bounds leave the frame")
     if lock.locked_preview_path and lock.locked_preview_sha256 and not Path(lock.locked_preview_path).exists():
         problems.append(f"approved preview {lock.locked_preview_path} is missing (provenance broken)")
+    return problems
+
+
+def _validate_multi_state(spec: AdvancedShotSpec) -> list[str]:
+    """Fail closed: a multi-state recipe must carry every state value itself; nothing is rebuilt from the planner."""
+    import math
+
+    problems: list[str] = []
+    st = spec.states
+    if not st:
+        return ["multi_state composition has no persisted states"]
+    if spec.renderer != "hyperframes":
+        problems.append(f"multi-state shots lock only the hyperframes backend (locked: {spec.renderer!r})")
+    if len(st) != len(spec.beats):
+        problems.append(f"{len(st)} locked states for {len(spec.beats)} beats")
+    m = spec.motion
+    prev_start = -math.inf
+    for i, s in enumerate(st):
+        tag = f"state {i + 1}"
+        if s.index != i:
+            problems.append(f"{tag}: index {s.index} is out of order")
+        if not s.label.strip():
+            problems.append(f"{tag}: label is empty")
+        if s.label_source not in ("derived", "verbatim", "user_verified"):
+            problems.append(f"{tag}: unknown label source {s.label_source!r}")
+        if s.transition_in not in TRANSITIONS:
+            problems.append(f"{tag}: unknown transition {s.transition_in!r}")
+        if not (s.start < s.end) or s.start <= prev_start:
+            problems.append(f"{tag}: timing {s.start}-{s.end} is not ordered")
+        if s.start < m.entry_start - 1e-6 or s.end > m.exit_end + 1e-6:
+            problems.append(f"{tag}: timing leaves the shot window")
+        prev_start = s.start
+        if not (s.enter_s > 0 and math.isfinite(s.enter_s)):
+            problems.append(f"{tag}: transition duration must be positive")
+        for name, r in (("speaker", s.speaker.rect), ("explainer", s.explainer)):
+            if r.w <= 0 or r.h <= 0 or r.x < 0 or r.y < 0 or r.right > 1.0001 or r.bottom > 1.0001:
+                problems.append(f"{tag}: {name} region leaves the frame")
+        sr, xr = s.speaker.rect, s.explainer
+        if s.speaker.mode not in SPEAKER_MODES:
+            problems.append(f"{tag}: unknown speaker mode {s.speaker.mode!r}")
+        elif s.speaker.mode == "beside":
+            if xr.right > sr.x + 1e-6 and sr.right > xr.x + 1e-6 and xr.bottom > sr.y + 1e-6 and sr.bottom > xr.y + 1e-6:
+                problems.append(f"{tag}: explainer region overlaps the speaker")
+        elif not (sr.x >= xr.x - 1e-6 and sr.y >= xr.y - 1e-6 and sr.right <= xr.right + 1e-6 and sr.bottom <= xr.bottom + 1e-6):
+            problems.append(f"{tag}: inset speaker leaves the explainer field")
+        if all(e.form in ELEMENT_FORMS for e in s.elements) and not label_safety.label_clear_of_speaker(spec, s):
+            problems.append(f"{tag}: the primary label runs into the speaker's safe zone")
+        if s.speaker.crop_zoom < 1.0 or not (0 <= s.speaker.crop_center_x <= 1 and 0 <= s.speaker.crop_center_y <= 1):
+            problems.append(f"{tag}: speaker crop is invalid")
+        if len(s.elements) != len(spec.beats):
+            problems.append(f"{tag}: {len(s.elements)} layers for {len(spec.beats)} beats")
+        active = [e for e in s.elements if e.role == ROLE_ACTIVE]
+        if len(active) != 1 or (active and active[0].ref != i):
+            problems.append(f"{tag}: exactly one active layer (its own) is required")
+        for e in s.elements:
+            vals = (e.opacity, e.scale, e.dx, e.dy, e.depth, e.rot_y, e.blur_px, e.emphasis)
+            if e.role not in ELEMENT_ROLES or not all(math.isfinite(v) for v in vals) or e.scale <= 0 or not 0 <= e.opacity <= 1:
+                problems.append(f"{tag}: layer {e.ref} has an invalid value")
+            if e.form not in ELEMENT_FORMS or not (0 < e.w <= 1.0001 and 0 < e.h <= 1.0001):
+                problems.append(f"{tag}: layer {e.ref} has an invalid form or size")
+        if [e.ref for e in s.elements] != [e.ref for e in st[0].elements]:
+            problems.append(f"{tag}: layer order differs from the first state")
+        elif [(e.form, e.w, e.h) for e in s.elements] != [(e.form, e.w, e.h) for e in st[0].elements]:
+            problems.append(f"{tag}: layer forms/sizes differ from the first state")
+        if len(s.marks) != len(st[0].marks) or any(
+            not all(math.isfinite(v) for v in (k.dx, k.dy, k.scale, k.opacity)) or k.scale <= 0 or not 0 <= k.opacity <= 1 for k in s.marks
+        ):
+            problems.append(f"{tag}: abstract marks are inconsistent")
+        if s.detail_labels and len(s.detail_labels) > len(s.marks):
+            problems.append(f"{tag}: more detail labels than marks")
+        if not 0 <= s.background_shift <= 1:
+            problems.append(f"{tag}: background shift is outside 0..1")
+    return problems
+
+
+def _validate_dynamic(scene: DynamicCreativeScene, lock: LockedTreatment) -> list[str]:
+    """Structural checks only. Source/asset presence and hashes are verified against the content store at replay."""
+    problems: list[str] = []
+    if not scene.source_sha256:
+        problems.append("locked scene has no persisted source hash")
+    if not scene.recipe_hash or scene.recipe_hash != scene.compute_recipe_hash():
+        problems.append("locked scene recipe hash does not match its contents")
+    if scene.timeline_end <= scene.timeline_start:
+        problems.append("locked scene window is empty")
+    if (scene.timeline_start, scene.timeline_end) != (lock.start, lock.end):
+        problems.append("locked scene window differs from the lock window")
+    if scene.canvas_w <= 0 or scene.canvas_h <= 0 or scene.fps <= 0:
+        problems.append("locked scene canvas is invalid")
+    if scene.backend != "hyperframes":
+        problems.append(f"unsupported scene backend {scene.backend!r}")
+    return problems
+
+
+def _validate_advanced(spec: AdvancedShotSpec, lock: LockedTreatment, total_duration: float | None) -> list[str]:
+    problems: list[str] = []
+    m = spec.motion
+    if not (m.entry_start < m.entry_end <= m.exit_start < m.exit_end):
+        problems.append(f"motion timing {m.entry_start}/{m.entry_end}/{m.exit_start}/{m.exit_end} is not ordered")
+    multi = spec.extra.get("composition") == COMPOSITION_MULTI_STATE
+    if spec.states and not multi:
+        problems.append("locked states exist but the composition is not multi_state")
+    if multi:
+        problems += _validate_multi_state(spec)
+    elif not spec.headline.strip():
+        problems.append("locked headline is empty")
+    if not 1 <= len(spec.beats) <= (6 if multi else 4) or any(not b.text.strip() for b in spec.beats):
+        problems.append("locked supporting points must be 1-4 non-empty beats")
+    if spec.typography.headline_px <= 0 or spec.typography.beat_px <= 0:
+        problems.append("locked font size is not positive")
+    for name, r in (("speaker", spec.layout.rect), ("explainer", spec.explainer)):
+        if r.w <= 0 or r.h <= 0 or r.x < 0 or r.y < 0 or r.right > 1.0001 or r.bottom > 1.0001:
+            problems.append(f"locked {name} region leaves the frame")
+    if spec.explainer.right > spec.layout.rect.x + 1e-6:
+        problems.append("explainer region overlaps the speaker")
+    if total_duration is not None and m.exit_end > total_duration + 0.05:
+        problems.append(f"locked shot ends at {m.exit_end} after the timeline ({total_duration:.2f}s)")
     return problems
 
 
@@ -466,6 +622,15 @@ def shift_lock(lock: LockedTreatment, offset: float) -> LockedTreatment:
 
     out = lock.model_copy(deep=True)
     out.start, out.end = sh(lock.start), sh(lock.end)
+    a = out.advanced
+    if a is not None:
+        m = a.motion
+        for f in ("entry_start", "entry_end", "exit_start", "exit_end", "headline_start"):
+            setattr(m, f, sh(getattr(m, f)))
+        for b in a.beats:
+            b.anchor_start, b.anchor_end = sh(b.anchor_start), sh(b.anchor_end)
+        for s in a.states:
+            s.start, s.end = sh(s.start), sh(s.end)
     h = out.headline
     if h is not None:
         h.fade_in, h.fade_out = (sh(h.fade_in[0]), sh(h.fade_in[1])), (sh(h.fade_out[0]), sh(h.fade_out[1]))
@@ -518,6 +683,8 @@ __all__ = [
     "LOCK_FILENAME",
     "PENDING",
     "REJECTED",
+    "TREATMENT_ADVANCED",
+    "TREATMENT_DYNAMIC",
     "BehindSubjectRecipe",
     "HeadlineRecipe",
     "LockStore",

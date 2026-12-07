@@ -13,6 +13,10 @@ class OpenAIWhisperProvider(TranscriptionProvider):
     def __init__(self, model: str = "small"):
         self.model_size = model
 
+    @property
+    def resolved_model(self) -> str:
+        return self.model_size
+
     def is_available(self, *, offline: bool) -> tuple[bool, str]:
         try:
             import whisper  # noqa: F401

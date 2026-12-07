@@ -39,7 +39,7 @@ def _style(**kw) -> CaptionStyle:
 
 def _brand(**captions) -> Brand:
     return Brand.model_validate({
-        "name": "acme", "colors": {"primary": "#0A3D62", "secondary": "#F1F2F6", "accent": "#E58E26"},
+        "name": "acme", "colors": {"primary": "#123456", "secondary": "#F1F2F6", "accent": "#E58E26"},
         "typography": {"arabic": "Acme Arabic Sans", "latin": "Acme Sans"}, "captions": captions,
     })
 

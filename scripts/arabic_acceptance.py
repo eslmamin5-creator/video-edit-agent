@@ -32,11 +32,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from video_edit_agent.captions.engine import build_ass, build_srt, write_captions  # noqa: E402
-from video_edit_agent.captions.styles import resolve_style  # noqa: E402
-from video_edit_agent.core.media import run  # noqa: E402
-from video_edit_agent.core.schemas import EDL, EDLClip, Segment, Transcript, Word  # noqa: E402
-from video_edit_agent.core.verification_store import record_verified  # noqa: E402
+from video_edit_agent.captions.engine import build_ass, build_srt, write_captions
+from video_edit_agent.captions.styles import resolve_style
+from video_edit_agent.core.media import run
+from video_edit_agent.core.schemas import EDL, EDLClip, Segment, Transcript, Word
+from video_edit_agent.core.verification_store import record_verified
 
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
 
@@ -161,8 +161,8 @@ def extract_frame(video_path: Path, timestamp: float, out_path: Path) -> None:
 def frame_has_content(png_path: Path, bg_gray_value: int = 128, tolerance: int = 20) -> bool:
     """A crude but real check: if captions were burned in, a meaningful
     fraction of pixels must differ from the flat gray background color."""
-    from PIL import Image
     import numpy as np
+    from PIL import Image
 
     img = np.array(Image.open(png_path).convert("L"))
     diff = np.abs(img.astype(int) - bg_gray_value) > tolerance

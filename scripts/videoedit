@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+# Runs THIS checkout's videoedit, whatever the global `videoedit` points at. No install, no PYTHONPATH to set.
+here="$(cd "$(dirname "$0")" && pwd)"
+export PYTHONPATH="$here/../src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONIOENCODING=utf-8
+export VIDEOEDIT_LAUNCHER="$here/videoedit"
+exec python -m video_edit_agent "$@"

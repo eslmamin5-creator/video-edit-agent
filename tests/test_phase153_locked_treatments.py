@@ -223,7 +223,11 @@ def test_17_motion_graphics_stay_off():
 def test_18_locks_only_add_headline_and_behind_specs(preview):
     spec = lt.behind_subject_spec(_approved(_behind_lock(), preview).get(BID))
     assert spec.kind == AnimationKind.BEHIND_TEXT
-    assert set(lt.LOCKABLE_TREATMENTS) == {"lower_subject_semantic", "behind_subject_text"}
+    # v0.2.4 adds the advanced explainer shot (Phase A/B) and the generated dynamic scene (Phase C); the two original
+    # ones are unchanged
+    assert set(lt.LOCKABLE_TREATMENTS) == {
+        "lower_subject_semantic", "behind_subject_text", "advanced_explainer_shot", "dynamic_creative_scene",
+    }
     text = inspect.getsource(lt).lower()
     assert "sfx" not in text and "broll" not in text
 
@@ -236,5 +240,5 @@ def test_19_export_gate_still_wired():
 def test_20_no_project_specific_hardcoding():
     for mod in (lt, fid):
         text = inspect.getsource(mod)
-        for token in ("Five Cs", "five-cs", "haqiqia", "محمد", "حقيقية"):
+        for token in ("Five Qs", "five-qs", "sahiha", "صحيحة"):
             assert token not in text, f"{token!r} in {mod.__name__}"

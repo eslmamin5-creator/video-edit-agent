@@ -9,7 +9,7 @@ returned verbatim. Recognised (examples, not an exhaustive grammar):
     3 بدل generated اعمله motion graphic   set_treatment (motion graphic, NOT generated)
     4 استخدم B-roll محلي               set_treatment (local B-roll)
     5 اختار الخيار B                   choose_option (keyword option B)
-    5 النص: value حقيقية               set_text (verbatim)
+    5 النص: item صحيحة               set_text (verbatim)
     3 ولّد / 3 generate                approve_generation (explicit, per slot)
     2 بلاش                             reject (no treatment)
     اعتمد الباقي                        approve_rest

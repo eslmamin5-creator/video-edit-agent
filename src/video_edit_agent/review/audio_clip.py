@@ -49,7 +49,9 @@ def find_source_audio(edit_dir: Path, explicit: Path | None = None) -> Path | No
         import json
 
         try:
-            clips = json.loads(edl.read_text(encoding="utf-8")).get("clips", [])
+            from video_edit_agent.editorial.edl import rebase_sources
+
+            clips = rebase_sources(json.loads(edl.read_text(encoding="utf-8")), edl).get("clips", [])
             candidate = Path(clips[0]["source_file"]) if clips else None
         except (ValueError, KeyError, IndexError, TypeError):
             candidate = None

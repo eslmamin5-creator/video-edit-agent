@@ -19,6 +19,10 @@ class SetupChoices(BaseModel):
     preset: str = "reel"
     caption_style: str = "word-highlight"
     offline: bool = False
+    # Optional project inputs that may live anywhere (kept in the user's project, never in the repo).
+    brand_path: str | None = None
+    refs_path: str | None = None
+    project_root: str | None = None
 
 
 def choices_path(review_dir: Path) -> Path:
@@ -41,7 +45,8 @@ def resolve_choices(review_dir: Path, **given: object) -> SetupChoices:
 
 def save_choices(review_dir: Path, choices: SetupChoices) -> Path:
     p = choices_path(review_dir)
-    text = json.dumps(choices.model_dump(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    data = {k: v for k, v in choices.model_dump().items() if v is not None or k in ("brand",)}
+    text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if p.exists() and p.read_text(encoding="utf-8") == text:
         return p
     p.parent.mkdir(parents=True, exist_ok=True)

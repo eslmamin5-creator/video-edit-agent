@@ -41,6 +41,10 @@ class UnresolvedReviewItems(RuntimeError):
     """Raised when approval is attempted while transcript items are open."""
 
 
+class UnresolvedCreativeScenes(UnresolvedReviewItems):
+    """Proposed creative scenes still wait for an explicit approve / reject / remove."""
+
+
 def _withdraw_transcript_copy(state: ReviewApprovalState, segment_id: str) -> None:
     """Copy taken from the transcript is only as good as the transcript: it goes
     back to pending (the approved visual stays); user-supplied copy is untouched."""
@@ -131,6 +135,14 @@ def approve(review_dir: Path, note: str | None = None) -> ReviewApprovalState:
     blockers = camera_blockers(review_dir)
     if blockers:
         raise UnresolvedReviewItems("the camera plan is not render-ready: " + "; ".join(blockers[:4]))
+    from video_edit_agent.review import overview  # local: overview reads the lock store
+
+    waiting = overview.pending_creative(review_dir)
+    if waiting:
+        raise UnresolvedCreativeScenes(
+            "creative scenes still wait for your decision: " + ", ".join(lk.treatment_id for lk in waiting)
+            + ". Approve each one after watching its preview (`videoedit creative approve <id>`), or reject / remove it."
+        )
     state.stage = ReviewStage.APPROVED
     state.ready_for_final_render = True
     state.broll_generation_approved = True

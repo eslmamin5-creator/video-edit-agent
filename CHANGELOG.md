@@ -5,6 +5,28 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Creative treatment quality
+- Product-owned creative guidance (v1.1.0) now directs content understanding, reference grammar analysis, a creative
+  treatment with a semantic timeline storyboard, a variation / art-direction self-challenge, asset preparation and
+  per-moment plus whole-video QA, in that order, in free Markdown (no schema, no effect taxonomy).
+
+### Pass 2.1 - product hardening
+- **Checkout isolation:** `scripts/videoedit(.cmd)` and `python -m video_edit_agent` run exactly one checkout's code
+  (no install, no PYTHONPATH). Every command warns on stderr when run inside a different videoedit checkout than the one
+  loaded; `videoedit runtime` reports the launcher and keeps its exit-1 mismatch behaviour (now only for videoedit
+  checkouts, not any git repo).
+- **Product temp root:** `VIDEOEDIT_TEMP_ROOT` / `temp_root` config / `<edit>/cache/tmp`, passed to Remotion and FFmpeg
+  child processes only (system TEMP/TMP are never changed); `runtime` and `studio status` report it; renders check free
+  disk first and fail clearly (or warn when tight).
+- **Audio validation:** a creative render whose source has speech must keep an audio track of plausible length;
+  `studio lint` flags compositions that would be silent; `studio silent` / `studio render --allow-silent` declare an
+  intentionally silent video.
+- **Natural asset discovery:** loose logos, palettes, fonts, guides, reference clips/images and scripts next to the video
+  are found without `refs/` or `brand/` folders; an unresolved brand kit no longer blocks staging; generated output
+  folders are never read as references; provenance is recorded without absolute paths.
+- **Transcript remap:** words touching a retained range edge are kept (clamped, once) instead of being dropped by a
+  midpoint test.
+
 ## [0.2.3] - 2026-09-24
 
 Baseline recovery: a review-first, Arabic-first editing workflow that works on any video.

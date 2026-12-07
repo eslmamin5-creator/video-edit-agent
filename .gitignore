@@ -40,6 +40,13 @@ tests/output/
 !examples/**/*.mp4
 cache/
 
+# Creative Director working state + private benchmark inputs (generated per project; never committed)
+**/creative/store/
+**/creative/requests/
+**/creative/submissions/
+**/micro_previews/
+private-*
+
 # Models
 models/
 *.bin
@@ -54,5 +61,13 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Untracked duplicate copies of agent skills (the product-owned skill lives in
+# .claude/skills/adaptive-visual-creative-director/; never re-add copies here)
+.agents/
+
 # Local Claude Code tooling state (not project content)
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/adaptive-visual-creative-director/

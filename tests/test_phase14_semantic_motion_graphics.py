@@ -156,7 +156,7 @@ def _code_lines_only(src: str) -> list[tuple[int, str]]:
 
 
 def test_9_no_client_hardcoding_in_generic_code():
-    banned = re.compile(r"#0a3d62|#8e44ad|#f1c40f|D:[\\/]|\.mp4|video-ad-editor", re.IGNORECASE)
+    banned = re.compile(r"#123456|#6c3a9c|#e5b80b|D:[\\/]|\.mp4|video-ad-editor", re.IGNORECASE)
     for f in (SRC / "direction" / "motion_graphics.py", SRC / "render" / "motion_graphics.py"):
         for n, line in _code_lines_only(f.read_text(encoding="utf-8")):
             assert not banned.search(line), f"{f.name}:{n}: {line.strip()}"

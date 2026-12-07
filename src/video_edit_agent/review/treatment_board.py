@@ -18,7 +18,11 @@ _STATUS_TEXT = {
     "draft": "Proposed", "pending_review": WAITING, "approved": "Approved", "final_render": "Approved",
     "rejected": "Removed",
 }
-_LOCK_NAMES = {locks.TREATMENT_HEADLINE: "Headline that sits with the speaker", locks.TREATMENT_BEHIND: "Text behind the speaker"}
+_LOCK_NAMES = {
+    locks.TREATMENT_HEADLINE: "Headline that sits with the speaker", locks.TREATMENT_BEHIND: "Text behind the speaker",
+    locks.TREATMENT_ADVANCED: "Animated explainer beside the speaker",
+    locks.TREATMENT_DYNAMIC: "Designed creative scene",
+}
 _REMOVE_MOTION = "شيل الحركة دي"
 
 
@@ -53,6 +57,24 @@ def items(edit_dir: Path) -> list[BoardItem]:
         if lk.approval_status == locks.REJECTED:
             continue
         preview = None
+        if lk.treatment_type == locks.TREATMENT_ADVANCED:
+            from video_edit_agent.advanced import workflow as adv
+
+            p = adv.current_preview(review_dir, lk)
+            out.append(BoardItem(
+                lk.treatment_id, _LOCK_NAMES[lk.treatment_type], " ".join(adv.reasons_text(lk.advanced)) if lk.advanced else "",
+                _STATUS_TEXT.get(lk.approval_status, lk.approval_status),
+                p,
+            ))
+            continue
+        if lk.treatment_type == locks.TREATMENT_DYNAMIC:
+            from video_edit_agent.creative import workflow as dyn
+
+            out.append(BoardItem(
+                lk.treatment_id, _LOCK_NAMES[lk.treatment_type], lk.dynamic.description if lk.dynamic else "",
+                _STATUS_TEXT.get(lk.approval_status, lk.approval_status), dyn.current_preview(review_dir, lk),
+            ))
+            continue
         if lk.approval_status == locks.PENDING:
             p = tpreview.headline_preview_path(review_dir, lk) if lk.treatment_type == locks.TREATMENT_HEADLINE else None
             preview = p if p is not None and p.exists() else None
@@ -67,12 +89,19 @@ def items(edit_dir: Path) -> list[BoardItem]:
 
 
 def _target_for(review_dir: Path, request: str) -> str:
+    from video_edit_agent.advanced.revision import parse_advanced_revision
+
+    adv_live = [lk for lk in locks.load_locks(review_dir).locks
+                if lk.approval_status != locks.REJECTED and lk.treatment_type == locks.TREATMENT_ADVANCED]
+    if adv_live and parse_advanced_revision(request) is not None:
+        return adv_live[0].treatment_id
     parsed = locks.parse_revision(request)
     if parsed is None:
         raise ValueError("I did not understand that request. Try, for example: كبر الهيدر, خفف الزوم, نزله شوية, شيل الحركة دي.")
     if parsed[0] in ("scale_zoom", "remove_motion"):
         return camera_look.TREATMENT_ID
-    live = [lk for lk in locks.load_locks(review_dir).locks if lk.approval_status != locks.REJECTED]
+    live = [lk for lk in locks.load_locks(review_dir).locks
+            if lk.approval_status != locks.REJECTED and lk.treatment_type not in (locks.TREATMENT_ADVANCED, locks.TREATMENT_DYNAMIC)]
     if not live:
         raise ValueError("There is no headline or text treatment in this video to change.")
     return live[0].treatment_id
@@ -89,6 +118,13 @@ def revise(edit_dir: Path, request: str, *, frame_size: tuple[int, int] = (1080,
         camera_look.save_look(review_dir, look)
         return target
     store = locks.load_locks(review_dir)
+    cur = store.get(target)
+    if cur is not None and cur.treatment_type == locks.TREATMENT_ADVANCED:
+        from video_edit_agent.advanced.revision import apply_advanced_revision
+
+        apply_advanced_revision(store, target, request)
+        locks.save_locks(review_dir, store)
+        return target
     if locks.parse_revision(request)[0] == "undo":
         locks.undo(store, target)
     else:
@@ -127,6 +163,27 @@ def approve(edit_dir: Path) -> list[str]:
     store = locks.load_locks(review_dir)
     changed = False
     for lk in list(store.locks):
+        if lk.approval_status == locks.PENDING and lk.treatment_type == locks.TREATMENT_ADVANCED:
+            from video_edit_agent.advanced import workflow as adv
+
+            prev = adv.current_preview(review_dir, lk)
+            if prev is not None:
+                locks.approve_from_preview(store, lk, prev)
+                approved.append(lk.treatment_id)
+                changed = True
+            continue
+        if lk.approval_status == locks.PENDING and lk.treatment_type == locks.TREATMENT_DYNAMIC:
+            from video_edit_agent.creative import workflow as dyn
+
+            prev = dyn.current_preview(review_dir, lk)
+            if prev is not None and lk.dynamic is not None:
+                from video_edit_agent.creative.scene_store import SceneStore
+
+                SceneStore(review_dir).verify(lk.dynamic, lk.treatment_id)
+                locks.approve_from_preview(store, lk, prev)
+                approved.append(lk.treatment_id)
+                changed = True
+            continue
         if lk.approval_status != locks.PENDING or lk.treatment_type != locks.TREATMENT_HEADLINE:
             continue
         p = tpreview.headline_preview_path(review_dir, lk)

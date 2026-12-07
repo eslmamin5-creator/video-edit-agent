@@ -1,6 +1,6 @@
 """Phase 1.5.1: Approved-State Integrity Fix.
 
-A previously-*approved* `lower_subject_semantic` headline (e.g. B6's "Five Cs") persisted in a
+A previously-*approved* `lower_subject_semantic` headline (e.g. a synthetic "Five Qs") persisted in a
 project's own `edit_plan.json` must survive regeneration verbatim and can never be silently
 displaced by a freshly auto-discovered candidate. Conversely, an existing, previously-reviewed
 project with no approved headline this run must not let auto-discovery quietly burn a merely
@@ -128,12 +128,12 @@ def test_6_visual_rhythm_no_pin_and_discovery_disabled_yields_no_headline():
 # ---- 7. pipeline predicate: an APPROVED lower_subject_semantic slot is pinned ----------------------
 def test_7_pipeline_predicate_pins_approved_slot():
     slot = EditPlanSlot(
-        timeline_start=32.82, timeline_end=36.04, recommended="stay_on_speaker",
-        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Cs",
+        timeline_start=41.5, timeline_end=44.72, recommended="stay_on_speaker",
+        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Qs",
     )
     plan = EditPlan(slots=[slot])
     pinned = _pinned_headline(plan.slots)
-    assert pinned == ("Five Cs", 32.82, 36.04)
+    assert pinned == ("Five Qs", 41.5, 44.72)
     assert _allow_auto_discovery(plan, pinned) is True  # a real pin always re-enables verification
 
 
@@ -166,17 +166,17 @@ def test_9_pipeline_predicate_ignores_rejected_slot():
 # ---- 10. pipeline predicate: GENERATION_APPROVED also counts as an approved slot status -------------
 def test_10_pipeline_predicate_accepts_generation_approved_status():
     slot = EditPlanSlot(
-        timeline_start=32.82, timeline_end=36.04, recommended="stay_on_speaker",
-        treatment="lower_subject_semantic", status=SlotStatus.GENERATION_APPROVED, text="Five Cs",
+        timeline_start=41.5, timeline_end=44.72, recommended="stay_on_speaker",
+        treatment="lower_subject_semantic", status=SlotStatus.GENERATION_APPROVED, text="Five Qs",
     )
     plan = EditPlan(slots=[slot])
-    assert _pinned_headline(plan.slots) == ("Five Cs", 32.82, 36.04)
+    assert _pinned_headline(plan.slots) == ("Five Qs", 41.5, 44.72)
 
 
 # ---- 11. pipeline predicate: an approved slot with no text yet is not a usable pin -------------------
 def test_11_pipeline_predicate_requires_nonempty_text():
     slot = EditPlanSlot(
-        timeline_start=32.82, timeline_end=36.04, recommended="stay_on_speaker",
+        timeline_start=41.5, timeline_end=44.72, recommended="stay_on_speaker",
         treatment="lower_subject_semantic", status=SlotStatus.APPROVED, text=None,
     )
     plan = EditPlan(slots=[slot])
@@ -197,31 +197,31 @@ def test_13_existing_plan_with_no_slots_allows_auto_discovery():
 # ---- 14. an approved Behind-Subject (C3-style) slot is untouched by the headline predicate ------------
 def test_14_behind_subject_slot_never_mistaken_for_a_headline_pin():
     c3 = EditPlanSlot(
-        timeline_start=58.1, timeline_end=64.96, recommended="behind_subject_text",
-        treatment="behind_subject_text", status=SlotStatus.APPROVED, text="value حقيقية",
+        timeline_start=71.3, timeline_end=78.16, recommended="behind_subject_text",
+        treatment="behind_subject_text", status=SlotStatus.APPROVED, text="item صحيحة",
     )
     b6 = EditPlanSlot(
-        timeline_start=32.82, timeline_end=36.04, recommended="stay_on_speaker",
-        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Cs",
+        timeline_start=41.5, timeline_end=44.72, recommended="stay_on_speaker",
+        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Qs",
     )
     plan = EditPlan(slots=[c3, b6])
-    assert _pinned_headline(plan.slots) == ("Five Cs", 32.82, 36.04)
+    assert _pinned_headline(plan.slots) == ("Five Qs", 41.5, 44.72)
     behind_subject_windows = [
         (s.timeline_start, s.timeline_end)
         for s in plan.slots
         if s.treatment == "behind_subject_text" and s.status.value in _APPROVED_STATUSES
     ]
-    assert behind_subject_windows == [(58.1, 64.96)]
+    assert behind_subject_windows == [(71.3, 78.16)]
 
 
 # ---- 15. rerunning the derivation twice on the same approved state is idempotent -----------------------
 def test_15_pipeline_predicate_idempotent_across_reruns():
     slot = EditPlanSlot(
-        timeline_start=32.82, timeline_end=36.04, recommended="stay_on_speaker",
-        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Cs",
+        timeline_start=41.5, timeline_end=44.72, recommended="stay_on_speaker",
+        treatment="lower_subject_semantic", status=SlotStatus.CHANGED, text="Five Qs",
     )
     plan = EditPlan(slots=[slot])
     first = _pinned_headline(plan.slots)
     second = _pinned_headline(plan.slots)
-    assert first == second == ("Five Cs", 32.82, 36.04)
+    assert first == second == ("Five Qs", 41.5, 44.72)
     assert _allow_auto_discovery(plan, first) == _allow_auto_discovery(plan, second) is True

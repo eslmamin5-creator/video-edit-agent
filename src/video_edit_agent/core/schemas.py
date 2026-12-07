@@ -38,6 +38,7 @@ class Transcript(BaseModel):
     this shape; nothing else in the program may branch on `provider`."""
 
     provider: str
+    model: str | None = None  # the model that actually ran (never "auto"); None on legacy transcripts
     language: str = "auto"
     locale: str | None = None
     duration: float = 0.0
@@ -124,6 +125,12 @@ class EDLClip(BaseModel):
     timeline_out: float
     speaker: str | None = None
     reason: CutReason = CutReason.MANUAL
+    # Pause policy (editorial/pauses.py): the silence retained after this
+    # clip's speech, persisted so replay is deterministic. `source_out`
+    # already includes it; None/0 means no pause was planned.
+    pause_after_s: float = 0.0
+    pause_kind: str | None = None
+    pause_source_gap_s: float | None = None
     transition_in: TransitionType = TransitionType.HARD_CUT
     transition_out: TransitionType = TransitionType.HARD_CUT
     # Real crossfade overlap in seconds for `transition_in`, consumed by the

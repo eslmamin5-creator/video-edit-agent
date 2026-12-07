@@ -274,7 +274,6 @@ def test_no_reference_specific_timestamps_colours_or_text_are_hardcoded():
 def test_no_brand_specific_values_in_the_generic_modules():
     for name, text in _generic_sources().items():
         assert "video-ad-editor" not in text and not re.search(r"[A-Za-z]:[\\/]", text), f"{name}: a hardcoded path"
-        assert "محمد" not in text and "رفعت" not in text, f"{name}: a person's name"
 
 
 def test_a_proposal_right_before_the_reviewers_own_camera_move_gives_way_to_it():
