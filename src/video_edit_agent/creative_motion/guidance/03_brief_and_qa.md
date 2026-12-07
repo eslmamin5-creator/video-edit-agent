@@ -159,9 +159,10 @@ quotas, no counts of ideas.
 
 Decide what the treatment needs before building: cutouts (`videoedit studio
 matte`), close crops, textures, interface or object imagery, simple graphics you
-draw in code, masks, photographic fragments, material taken from the references.
-Prefer real project assets first. Filler imagery that carries no meaning is worse
-than none.
+draw in code, masks, photographic fragments, material inspired by the
+references' visual language (never copying reference content, footage, logos
+or text). Prefer real project assets first. Filler imagery that carries no
+meaning is worse than none.
 
 ## 7. Moments registry
 

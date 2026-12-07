@@ -24,7 +24,11 @@ fit into.
   refinement cost grows with pixel count, so ask for more only when a frame
   shows the edge needs it. Matte once per window, reuse it across moments, and
   do not run `matte` while a render is running.
-- Keep the original audio. Do not add sound unless the request asks for it.
+- Sound: voice clarity first. Keep the original audio and never let anything
+  mask the speech. Licensed SFX/music, or sound from the user's/brand's own
+  assets, may be added when the brief (`brief.md` / `production_brief.md`)
+  plans it for a reason; silence remains a legitimate creative choice. No
+  random or decorative sound additions, and no unlicensed downloads.
 
 ## Layout of src/
 
@@ -52,8 +56,10 @@ fit into.
 ## Runtime
 
 - `videoedit studio status <video>` reports Node, npm, Remotion and browser.
-- `videoedit studio install <video> --approve` installs workspace dependencies
-  (needs network, large). It is never run for you without that flag.
+- `videoedit studio install <video> --approve` installs Remotion once per
+  toolchain version under the shared data root (`videoedit data-root`) and links
+  it into each workspace (needs network the first time, large). It is never run
+  for you without that flag.
 - `videoedit studio relink <video> [--apply]` moves an older project onto the shared runtime (no download; the
   old `node_modules` is kept under `creative/_runtime_backup/`).
 - `videoedit studio review <video>` opens Remotion Studio locally for the user to watch the composition. It never

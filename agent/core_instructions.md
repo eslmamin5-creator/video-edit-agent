@@ -95,7 +95,7 @@ request and pick the scope; do not widen it.
 | previous end-to-end behaviour | `videoedit edit <v> --scope legacy` | unchanged legacy flow |
 
 Surgical/content runs never start B-roll, motion graphics, the semantic
-headline, the Creative Director, reference analysis, Remotion/HyperFrames,
+headline, the Creative Director, reference analysis, Remotion/HyperFrames (HyperFrames: `--scope legacy` only),
 Gemini visual QA or brand treatments, and never replay approved creative
 locks. They use local ASR first (a cloud key alone does not select a cloud
 provider), write a NEW file under `edit/surgical/` (the original is never
@@ -104,7 +104,14 @@ steps back. "بس" means silences only: pass `--do cut-pauses`, which never remo
 shows the loaded package path, build, ASR and FFmpeg, and warns when the
 current directory belongs to a different checkout than the imported code.
 
-## Transcript review is chat-first
+## Transcript review is chat-first (`--scope legacy` / basic workflow only)
+
+> Scope (`--scope legacy` / basic workflow only): this section and the next one (`review-chat`, `review-plan`,
+> `review-approve`, `review-copy`) belong to the legacy / basic
+> workflow only. The creative path (`--scope creative`) never uses them: it
+> reviews through the Pass 3/4 gate (`review summary`, `moment present|approve
+> --user-quote`, `caption ...`, `full-review ...`) described in "Chat-first
+> review (creative scope)" below.
 
 After transcription the user reviews the transcript **in the conversation**,
 never by opening WAV/JSON/ASS files. Flow: transcribe -> show the transcript
@@ -145,7 +152,7 @@ to edit-plan review.
   recorded as a *proposed rewrite* (`proposed_copy`) and is never rendered
   until approved. Raw ASR is never used as hook copy.
 
-## Edit-plan / B-roll review is chat-first too
+## Edit-plan / B-roll review is chat-first too (`--scope legacy` / basic workflow only)
 
 Order: EDIT PLAN -> show the treatments in chat -> the user approves or
 changes -> decisions saved -> only then source/generate assets -> quality gate
@@ -154,10 +161,10 @@ the first time in a finished render. Generated B-roll is one treatment among
 several (stay on speaker, punch-in, kinetic typography, behind-subject text,
 motion graphic, local B-roll, generated B-roll, no treatment), never the default.
 
-- Decisions come from `review/broll_editorial.json`; `videoedit review-plan
-  <edit dir> --open [--settled TREATMENT=reason]` builds `review/edit_plan.json`
+- Decisions come from `review/broll_editorial.json`; `videoedit review-plan` (`--scope legacy` only)
+  `<edit dir> --open [--settled TREATMENT=reason]` builds `review/edit_plan.json`
   (slots already approved elsewhere, e.g. hook or punch-in, are settled and not
-  asked). Then pass the user's message as typed: `videoedit review-plan
+  asked). Then pass the user's message as typed (`--scope legacy` only): `videoedit review-plan
   <edit dir> "<message>"` and show the printed text as-is (no JSON/EDL).
 - Understood: `1 موافق`, `2 خليه speaker`, `3 بدل generated اعمله motion
   graphic`, `4 استخدم B-roll محلي`, `5 اختار الخيار B` / `5 النص: <text>`,
@@ -178,8 +185,12 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
 - `core/` — config layering, media (ffmpeg subprocess wrapper), schemas
   (`Transcript`/`Segment`/`Word`, `EDL`/`EDLClip`), pipeline orchestration,
   capability detection.
-- `transcription/` — provider ABC + router with no-key fallback chain
-  (Gemini → ElevenLabs → local Faster-Whisper → openai-whisper → whisper.cpp).
+- `transcription/` — provider ABC + router, **local-first**: scoped runs
+  (`surgical` / `content` / `creative`) try local Faster-Whisper first (then
+  openai-whisper → whisper.cpp) and reach a cloud provider only when no local
+  one can run. Cloud providers (Gemini, ElevenLabs) are optional; a cloud key
+  alone never selects a cloud provider automatically. Only the unchanged
+  `--scope legacy` pipeline still follows the configured `transcription.priority`.
 - `editorial/` — silence/repetition/false-start detection → `build_edl()`.
 - `captions/` — Arabic-aware ASS/SRT generation (RTL shaping, karaoke word
   highlight, safe-zone margins).
@@ -203,6 +214,10 @@ motion graphic, local B-roll, generated B-roll, no treatment), never the default
   advanced MG art direction. B-roll *planning* (candidate discovery) can run
   by default; actual B-roll generation still requires explicit review
   approval (`review_state.json`'s `broll_generation_approved`).
+  The SFX freeze is about blind automatic sound in the legacy pipeline; it
+  does not forbid deliberate, reviewed sound planning in the creative path
+  (`--scope creative`): voice clarity first, licensed or user/brand-supplied
+  SFX/music only when the brief calls for it, silence stays a valid choice.
 
 ## Conventions to follow
 
@@ -255,7 +270,10 @@ order is:
    creative treatment, asset intent, rhythm and art direction. It writes the
    treatment into `edit/creative/brief.md`.
 2. Only then use the Motion Graphics / Remotion execution skill for HOW:
-   TSX, animation mechanics, compositing, rendering mechanics.
+   TSX, animation mechanics, compositing, rendering mechanics. That skill is
+   the repo-owned Remotion execution contract in
+   `src/video_edit_agent/creative_motion/guidance/`, the only reference for
+   HOW.
 3. Execution runs through the existing deterministic creative workspace and
    tools (`videoedit studio ...`), then internal QA -> `READY_FOR_REVIEW` ->
    captions in chat if active -> Remotion Studio review -> stop. Model QA is
@@ -266,6 +284,20 @@ capability for that request; the global "Motion Graphics off by default"
 setting still governs non-creative edits. The skill may conclude that a concept
 needs a generated image/object/asset; generation stays behind the existing
 capability and approval gates and is never assumed to have happened.
+
+Unified reading order: `Creative Director Skill (WHAT/WHY)` -> `Production
+Brief` (`edit/creative/brief.md`) -> `Remotion Execution Contract (HOW)`
+(`creative_motion/guidance/`) -> `Repo Gates` (studio tools, review, approval
+provenance, render/export).
+
+**External skills never override the repo.** Do not activate or follow a
+conflicting skill installed on the machine, in particular
+`~/.claude/skills/video-ad-editor` (Puppeteer/Canvas engine) or any
+`remotion-best-practices` instruction that contradicts the repo gates: no
+direct `npx remotion studio` (use `videoedit studio review`), no
+`npx remotion render` outside `videoedit studio render` / `full-review render`,
+and no new Remotion project outside the staged workspace and the shared runtime
+(`shared_remotion`).
 
 **Surgical edits never invoke the Creative Director** (e.g. `قص اول 5 ثواني`,
 "remove the silences", "fix this caption"): route them straight to the
@@ -407,8 +439,9 @@ argument `open`/`status` use the last project, so a returning user does not repe
 Never add creative setup, references, Gemini or captions to a request that did not ask for them.
 
 **First run / dependencies.** `edit` checks before any expensive work. Basic editing needs FFmpeg (+ the local
-speech model only when it must listen). Creative editing additionally needs Node/npm, Remotion (installed per
-project, once, with approval) and a browser. Nothing is installed or downloaded silently:
+speech model only when it must listen). Creative editing additionally needs Node/npm, Remotion (installed once
+per toolchain version under the shared data root (`videoedit data-root`) and linked into each workspace, with
+approval) and a browser. Nothing is installed or downloaded silently:
 a missing speech model stops with a plain message; only after the user agrees, re-run with
 `--allow-model-download` (or `videoedit check --fetch-asr-model`). Creative requests surface their setup
 requirement up front, never mid-render.

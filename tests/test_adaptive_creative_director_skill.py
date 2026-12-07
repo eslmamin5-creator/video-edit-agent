@@ -58,7 +58,8 @@ def test_reference_use_adapt_do_not_use():
 def test_caption_decision_is_explicit():
     text = _read(REFS / "treatment-output.md")
     assert "## Caption Decision" in text
-    assert "INCLUDE / EXCLUDE / ASK USER" in text
+    assert "INCLUDE / EXCLUDE / ASK_USER" in text
+    assert "ASK USER" not in _all_skill_text()
 
 
 def test_medium_before_technique():

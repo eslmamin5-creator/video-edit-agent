@@ -17,7 +17,7 @@ For each important characteristic:
 - <characteristic>: USE / ADAPT / DO NOT USE — reason
 
 ## Caption Decision
-INCLUDE / EXCLUDE / ASK USER — reason (never silently omitted)
+INCLUDE / EXCLUDE / ASK_USER — reason (never silently omitted)
 
 ## Whole-video Art Direction
 - Subject treatment
@@ -57,7 +57,10 @@ Execution may begin.
 
 ## After the treatment
 
-- Load/use the existing Motion Graphics / Remotion skill. It chooses
+- Load/use the Motion Graphics / Remotion skill: the repo-owned Remotion
+  execution contract in `src/video_edit_agent/creative_motion/guidance/`, the
+  only reference for HOW (never a conflicting external skill such as
+  `video-ad-editor` or `remotion-best-practices`). It chooses
   implementation: sequencing, markup, transitions, animation primitives, font
   implementation, masks, 3D implementation where supported, captions, assets,
   preview mechanics. Do not micromanage code here.

@@ -36,6 +36,8 @@ USER REQUEST
 → Adaptive Visual Creative Director (this skill)   = WHAT / WHY
 → Creative Treatment (free Markdown)
 → Motion Graphics / Remotion skill                 = HOW
+  (the repo-owned Remotion execution contract in
+   src/video_edit_agent/creative_motion/guidance/)
 → deterministic repo tools                         = EXECUTION / STATE
 → internal QA
 → caption review
@@ -120,15 +122,21 @@ practicality (see asset-planning).
 1. Read the request, transcript/approved copy, brand assets and references.
 2. Run reference analysis (`references/reference-analysis.md`) including the
    contradiction audit.
-3. Decide the caption question explicitly: INCLUDE / EXCLUDE / ASK USER.
+3. Decide the caption question explicitly: INCLUDE / EXCLUDE / ASK_USER.
 4. For each meaningful beat apply the method in `references/creative-method.md`.
 5. Draw on `references/visual-vocabulary.md` as knowledge, never as a menu.
 6. Run the taste checks (`references/taste-and-quality.md`) and the
    Stronger-Idea Gate.
 7. Plan assets and sound.
 8. Write the treatment in the format of `references/treatment-output.md`.
-9. Hand off to the Motion Graphics / Remotion skill. Do not micromanage code and
-   do not restate Remotion mechanics here.
+9. Hand off to the Motion Graphics / Remotion skill, i.e. the repo-owned
+   execution contract in `src/video_edit_agent/creative_motion/guidance/` (the
+   only reference for HOW). Do not micromanage code and
+   do not restate Remotion mechanics here. Never activate or follow a
+   conflicting skill installed on the machine (e.g. `~/.claude/skills/video-ad-editor`,
+   or `remotion-best-practices` instructions such as direct `npx remotion studio`,
+   `npx remotion render` outside `videoedit studio`, or a new project outside the
+   shared runtime); the repo gates win.
 
 ## Review model (unchanged by this skill)
 
