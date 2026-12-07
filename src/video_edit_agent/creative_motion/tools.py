@@ -21,6 +21,10 @@ SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
 _AUDIO_TAG_RE = re.compile(r"<(?:Html5)?Audio\b")
 _VIDEO_TAG_RE = re.compile(r"<(?:Html5Video|OffthreadVideo|Video)\b(?P<attrs>.*?)/?>", re.DOTALL)
 _CORE_STATIC_FILES = {"clean.mp4", "meta.json", "transcript.json", "captions.json"}
+_UNSEEDED_RANDOM_RE = re.compile(r"\bMath\.random\s*\(")
+_TIMER_MOTION_RE = re.compile(r"\b(?:setTimeout|setInterval|requestAnimationFrame)\s*\(")
+_CSS_ANIMATION_RE = re.compile(r"(?<![\w-])(?:transition|animation)\s*:")
+_FORBIDDEN_REMOTION_CLI_RE = re.compile(r"\bnpx\s+remotion\b", re.IGNORECASE)
 
 
 def _meta(workspace: Path) -> dict:
@@ -445,6 +449,92 @@ def _asset_manifest_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[
     return findings
 
 
+def _execution_contract_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
+    """Verify staged Remotion execution contract completeness/integrity and deterministic TSX patterns."""
+    from video_edit_agent.creative_motion import workspace as workspace_mod
+
+    findings: list[Finding] = []
+    manifest_file = cdir / "manifest.json"
+    gdst = ws / "guidance"
+
+    if manifest_file.is_file() or gdst.is_dir():
+        expected_hashes = workspace_mod.expected_execution_contract_hashes()
+        required_rels = (
+            "02_remotion.md",
+            *(
+                f"{workspace_mod.REMOTION_CONTRACT_DIRNAME}/{name}"
+                for name in workspace_mod.REMOTION_CONTRACT_FILES
+            ),
+        )
+        manifest = _load_json_dict(manifest_file)
+        ec_meta = manifest.get("execution_contract") if isinstance(manifest, dict) else None
+        recorded_files = (
+            ec_meta.get("files")
+            if isinstance(ec_meta, dict) and isinstance(ec_meta.get("files"), dict)
+            else {}
+        )
+
+        for rel in required_rels:
+            staged = gdst / rel
+            if not staged.is_file():
+                findings.append(Finding(
+                    "error",
+                    "execution-contract-missing",
+                    f"staged Remotion execution contract file 'guidance/{rel}' is missing; "
+                    "refresh the creative workspace so TSX follows the complete execution contract.",
+                ))
+                continue
+            actual_sha = workspace_mod.file_sha256(staged)
+            expected_sha = expected_hashes.get(rel)
+            recorded_sha = recorded_files.get(rel) if isinstance(recorded_files.get(rel), str) else None
+            mismatch_reasons: list[str] = []
+            if expected_sha is not None and actual_sha != expected_sha:
+                mismatch_reasons.append("shipped package sha256")
+            if recorded_sha is not None and actual_sha != recorded_sha:
+                mismatch_reasons.append("manifest recorded sha256")
+            if mismatch_reasons:
+                findings.append(Finding(
+                    "warning",
+                    "execution-contract-stale",
+                    f"staged Remotion execution contract file 'guidance/{rel}' does not match "
+                    f"{' and '.join(mismatch_reasons)}; refresh the workspace before editing TSX.",
+                ))
+
+    for p in sources:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        rel = p.relative_to(ws).as_posix()
+        if _UNSEEDED_RANDOM_RE.search(text):
+            findings.append(Finding(
+                "warning",
+                "nondeterministic-motion",
+                f"{rel}: unseeded Math.random() breaks frame determinism; use Remotion's seeded random('seed').",
+            ))
+        timer_match = _TIMER_MOTION_RE.search(text)
+        if timer_match:
+            findings.append(Finding(
+                "warning",
+                "nondeterministic-motion",
+                f"{rel}: '{timer_match.group(0)}' breaks Remotion frame determinism; "
+                "drive motion with useCurrentFrame(), interpolate(), and spring().",
+            ))
+        css_match = _CSS_ANIMATION_RE.search(text)
+        if css_match:
+            findings.append(Finding(
+                "warning",
+                "css-transition-animation",
+                f"{rel}: CSS '{css_match.group(0)}' is non-deterministic in Remotion renders; "
+                "animate from useCurrentFrame() instead.",
+            ))
+        if _FORBIDDEN_REMOTION_CLI_RE.search(text):
+            findings.append(Finding(
+                "warning",
+                "forbidden-remotion-cli",
+                f"{rel}: raw 'npx remotion' bypasses repo gates; use 'videoedit studio render|review' instead.",
+            ))
+
+    return findings
+
+
 def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     """Technical checks only: workspace shape, missing assets, timing bounds, on-screen Arabic that is neither
     spoken, requested nor listed in `approved_text.txt`. It reports; it never edits text and never scores looks."""
@@ -500,6 +590,7 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
 
     out += _audio_findings(cdir, ws, sources)
     out += _asset_manifest_findings(cdir, ws, sources)
+    out += _execution_contract_findings(cdir, ws, sources)
 
     data = moments_mod.load(cdir)
     seen: set[str] = set()

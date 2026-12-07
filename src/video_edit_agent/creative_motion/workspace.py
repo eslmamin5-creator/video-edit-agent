@@ -40,6 +40,14 @@ from video_edit_agent.core.schemas import EDL, Transcript
 from video_edit_agent.creative_motion import frames as frames_mod
 
 CREATIVE_DIRNAME = "creative"
+REMOTION_CONTRACT_DIRNAME = "remotion_contract"
+REMOTION_CONTRACT_FILES = (
+    "motion_grammar.md",
+    "compositing_and_mattes.md",
+    "arabic_rtl_and_typography.md",
+    "audio_and_sync.md",
+    "workspace_and_runtime.md",
+)
 _MAX_BRAND_FILE_BYTES = 50 * 1024 * 1024
 
 
@@ -65,12 +73,34 @@ def load_manifest(edit_dir: Path) -> dict | None:
         return None
 
 
-def file_sha(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with Path(path).open("rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    return h.hexdigest()[:16]
+    return h.hexdigest()
+
+
+def file_sha(path: Path) -> str:
+    return file_sha256(path)[:16]
+
+
+def _execution_contract_relpaths() -> tuple[str, ...]:
+    return (
+        "02_remotion.md",
+        *(f"{REMOTION_CONTRACT_DIRNAME}/{name}" for name in REMOTION_CONTRACT_FILES),
+    )
+
+
+def expected_execution_contract_hashes() -> dict[str, str]:
+    """Full sha256 hashes for the shipped Remotion execution contract files under `guidance/`."""
+    gdir = cm.guidance_dir()
+    out: dict[str, str] = {}
+    for rel in _execution_contract_relpaths():
+        p = gdir / rel
+        if p.is_file():
+            out[rel] = file_sha256(p)
+    return out
 
 
 def _place(src: Path, dst: Path) -> None:
@@ -306,7 +336,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "",
         "1. `.claude/skills/adaptive-visual-creative-director/SKILL.md` (and its `references/`): sole owner of **WHAT** and **WHY**.",
         "2. `../reference_analysis.json` / `../reference_analysis.md` (when present) -> `../brief.md` -> `../production_brief.md` (mandatory per-beat spec before TSX): treatment and production brief.",
-        "3. `guidance/` (`01_principles.md`, `02_remotion.md`, `03_brief_and_qa.md`): Remotion execution contract and **HOW**.",
+        "3. `guidance/` (`01_principles.md`, `02_remotion.md`, `03_brief_and_qa.md`, and all 5 files under `guidance/remotion_contract/`: `motion_grammar.md`, `compositing_and_mattes.md`, `arabic_rtl_and_typography.md`, `audio_and_sync.md`, `workspace_and_runtime.md`): mandatory Remotion execution contract and **HOW** — read `guidance/02_remotion.md` and every file in `guidance/remotion_contract/` BEFORE writing any TSX in `src/`.",
         "4. Repo gates: `videoedit studio ...`, caption/moment presentation, and human approval (`--user-quote`).",
         "",
         "## User request (verbatim)",
@@ -405,7 +435,13 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "composition, speaker treatment, assets, depth/opacity, color, motion lifecycle, sound cues, "
             "transitions, Remotion constraints, rejected shortcuts, and scene acceptance criteria)."
         ),
-        "4. Follow `guidance/` for HOW: prepare assets and register designed moments in `../moments.json` (id, start, end, concept, why).",
+        (
+            "4. Read `guidance/02_remotion.md` AND all 5 files under `guidance/remotion_contract/` "
+            "(`motion_grammar.md`, `compositing_and_mattes.md`, `arabic_rtl_and_typography.md`, "
+            "`audio_and_sync.md`, `workspace_and_runtime.md`) BEFORE writing any TSX in `src/`: "
+            "follow `guidance/` for HOW, prepare assets, and register designed moments in `../moments.json` "
+            "(id, start, end, concept, why)."
+        ),
         "5. Write Remotion TSX in `src/`.",
         "6. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
         "7. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
@@ -455,6 +491,37 @@ def build_workspace(
     for g in cm.guidance_files():
         shutil.copy2(g, gdst / g.name)
 
+    contract_src_dir = cm.guidance_dir() / REMOTION_CONTRACT_DIRNAME
+    contract_dst_dir = gdst / REMOTION_CONTRACT_DIRNAME
+    contract_dst_dir.mkdir(exist_ok=True)
+    for old in contract_dst_dir.glob("*.md"):
+        old.unlink()
+    if contract_src_dir.is_dir():
+        for cf in sorted(p for p in contract_src_dir.glob("*.md") if p.is_file()):
+            shutil.copy2(cf, contract_dst_dir / cf.name)
+
+    expected_rels = _execution_contract_relpaths()
+    staged_contract_rels = (
+        sorted(
+            f"{REMOTION_CONTRACT_DIRNAME}/{p.name}"
+            for p in contract_dst_dir.glob("*.md")
+            if p.is_file()
+        )
+        if contract_dst_dir.is_dir()
+        else []
+    )
+    contract_rels = sorted(set(expected_rels) | set(staged_contract_rels))
+    execution_contract = {
+        "dir": f"workspace/guidance/{REMOTION_CONTRACT_DIRNAME}",
+        "entry": "workspace/guidance/02_remotion.md",
+        "files": {
+            rel: file_sha256(gdst / rel)
+            for rel in contract_rels
+            if (gdst / rel).is_file()
+        },
+        "complete": all((gdst / rel).is_file() for rel in expected_rels),
+    }
+
     info = probe(clean_video)
     _place(Path(clean_video), ws / "public" / "clean.mp4")
     fps = info.fps if info.fps and info.fps > 0 else float(edl.fps or 30.0)
@@ -484,6 +551,7 @@ def build_workspace(
     clean_sha = file_sha(ws / "public" / "clean.mp4")
     manifest = {
         "creative_motion": cm.manifest(),
+        "execution_contract": execution_contract,
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "clean": {
             "file": "workspace/public/clean.mp4", "sha": clean_sha, "duration_s": meta["duration_s"],
@@ -512,6 +580,16 @@ def build_workspace(
 
 
 __all__ = [
-    "CREATIVE_DIRNAME", "build_workspace", "clean_timeline_transcript", "creative_dir", "file_sha",
-    "load_manifest", "manifest_path", "workspace_dir",
+    "CREATIVE_DIRNAME",
+    "REMOTION_CONTRACT_DIRNAME",
+    "REMOTION_CONTRACT_FILES",
+    "build_workspace",
+    "clean_timeline_transcript",
+    "creative_dir",
+    "expected_execution_contract_hashes",
+    "file_sha",
+    "file_sha256",
+    "load_manifest",
+    "manifest_path",
+    "workspace_dir",
 ]
