@@ -10,38 +10,57 @@ from video_edit_agent import creative_motion as cm
 from video_edit_agent.creative_motion import tools
 
 GUIDANCE = Path(cm.__file__).parent / "guidance"
+ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = ROOT / ".claude" / "skills" / "adaptive-visual-creative-director"
 
 
 def _all_guidance() -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in sorted(GUIDANCE.glob("*.md")))
 
 
+def _all_skill() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(SKILL_DIR.rglob("*.md")))
+
+
 def test_guidance_has_subject_treatment_as_a_system():
-    text = _all_guidance().lower()
-    assert "subject treatment system" in text
-    assert "design material" in text
-    assert "intentionally stays normal" in text
+    # WHAT/WHY art-direction system lives in the Creative Director skill; guidance/ delegates to it.
+    skill = _all_skill().lower()
+    assert "subject-treatment system" in skill
+    assert "speaker alone" in skill
+    assert "coherent" in skill
+    guidance = _all_guidance()
+    assert ".claude/skills/adaptive-visual-creative-director/SKILL.md" in guidance
+    assert "subject treatment" in guidance.lower()
 
 
 def test_reference_moves_are_tied_to_meaning_without_becoming_a_mapping():
-    text = _all_guidance().lower()
-    assert "reference move -> semantic purpose" in text
-    assert "a move with no meaning here stays out" in text
-    # reasoning examples only: no table, enum or effect id for them
-    assert "```" not in (GUIDANCE / "03_brief_and_qa.md").read_text(encoding="utf-8").split("Reference moves")[1][:1500]
+    skill = _all_skill().lower()
+    assert "signature moves" in skill
+    assert "reference connection" in skill and "meaning" in skill
+    assert "use | adapt | do not use" in skill
+    # reasoning only: no code-facing style mapping or effect id in the skill or guidance
+    ref_doc = (SKILL_DIR / "references" / "reference-analysis.md").read_text(encoding="utf-8").lower()
+    assert "style=" not in ref_doc and "effect_id" not in ref_doc
+    assert ".claude/skills/adaptive-visual-creative-director/SKILL.md" in (
+        GUIDANCE / "03_brief_and_qa.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_rests_rewards_color_roles_and_material_language_present_and_unquantified():
-    text = _all_guidance().lower()
-    assert "rests and rewards" in text
-    assert "no quotas, no percentages" in text
-    assert "color roles" in text and "dominant ink" in text
-    assert "material and motion language" in text
-    assert "do not force it" in text or "do not\n  force it" in text or "not support it, do not" in text
+    skill = _all_skill().lower()
+    assert "rests and rewards" in skill
+    assert "no numeric quotas" in skill
+    assert "colour-role system" in skill and "colour roles" in skill
+    assert "material language" in skill and "motion life-cycle" in skill
+    assert "do not force it" in " ".join(skill.split())
+    # guidance/ references these as Creative Director outputs without re-teaching a second methodology
+    g = _all_guidance().lower()
+    assert "rests and rewards" in g and "colour roles" in g and "material" in g
 
 
 def test_text_fit_qa_is_visual_and_not_a_scoring_engine():
-    text = _all_guidance().lower()
+    # Frame QA (HOW) remains owned by guidance/03_brief_and_qa.md.
+    text = (GUIDANCE / "03_brief_and_qa.md").read_text(encoding="utf-8").lower()
     assert "text fit" in text and "accidentally clipped" in text
     assert "no tool scores this" in text
 

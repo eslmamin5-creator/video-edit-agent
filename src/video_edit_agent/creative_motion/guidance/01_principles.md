@@ -1,59 +1,54 @@
-# Creative principles
+# Execution principles (HOW)
 
-You are the designer. The repository gives you a clean video, its transcript, the
-user's real references and brand assets, and tools to render and look at frames.
-Everything else is your judgment.
+## Ownership boundary: WHAT/WHY vs HOW
 
-## Who decides what
+- **WHAT and WHY** belong exclusively to `.claude/skills/adaptive-visual-creative-director/SKILL.md`
+  (and its `references/`). Load that skill first to interpret the content and references, choose
+  visual media, run the Stronger-Idea Gate, and write the treatment in `edit/creative/brief.md`
+  (and `edit/creative/production_brief.md` when compiled).
+- **HOW** belongs here in `guidance/`: turning that treatment into clean Remotion TSX, staging
+  workspace assets, checking rendered frames, and obeying the repository's review and approval gates.
+  Do not override the Creative Director's visual-medium decisions with whatever is easiest in code.
+
+## Order of authority during execution
 
 1. **User direction outranks everything you infer.** If the request says "calm",
-   "no zoom", "only the headline", do exactly that.
-2. **Content decides what the visual communicates.** Read the transcript. What is
-   the speaker actually claiming, promising, contrasting, counting? A visual that
-   does not carry that meaning is decoration.
-3. **References decide composition and motion grammar** (how things are placed,
-   layered, timed, how much is on screen at once). Look at the actual reference
-   frames. Do not copy their content, text or logos.
-4. **Brand decides identity**: colors, fonts, logo use, tone. Never invent a
-   palette when a brand is present.
+   "no zoom", "only the headline", execute exactly that.
+2. **The brief's content meaning drives every cue.** Every entrance, hold and exit serves the
+   spoken claim or contrast recorded in the treatment, never decoration.
+3. **References supply visual and motion grammar** (placement, layering, timing feel, density).
+   Compare against the staged reference frames in `public/refs/`. Never copy their content, footage,
+   text or logos.
+4. **Brand supplies identity**: real colors, fonts, logos and tone from `public/brand/`. Never
+   invent a palette when a brand is present.
 
-## Composition and hierarchy
+## Composition and hierarchy in frame
 
-- One idea per moment. One dominant element, one supporting element, the speaker.
-- Decide the reading order before you animate anything.
+- One dominant element, one supporting element, and the speaker (as specified for that beat).
+- Establish reading order before animating anything.
 - Keep important text inside safe margins for the target platform UI.
-- Contrast and size carry hierarchy; motion supports it, it does not replace it.
+- Contrast and scale carry hierarchy; motion supports hierarchy, it does not replace it.
 
 ## Timing, stagger, easing
 
-- Tie entrances to the spoken word that earns them (use word timestamps), not to
-  a metronome. A graphic should land with, or just before, the word it illustrates.
-- Stagger related elements by small, consistent offsets; unrelated elements never
-  move together.
-- Prefer decelerating entrances and accelerating exits; use springs sparingly and
-  with enough damping to feel intentional.
-- Hold long enough to be read: Arabic text needs more dwell time than you expect.
+- Tie entrances to the spoken word that earns them using word timestamps in `public/transcript.json`,
+  not a metronome. A visual lands with, or slightly before, the word it illustrates.
+- Stagger related elements by small, consistent offsets; unrelated elements do not move together.
+- Prefer decelerating entrances and accelerating exits; use springs sparingly with enough damping
+  to feel intentional.
+- Hold long enough to be read: Arabic text needs generous dwell time.
 
-## Layering and depth
+## Layering, mattes and subject interaction
 
-- Depth comes from order, scale, blur and shadow, used consistently.
-- Text placed behind the speaker needs a real subject matte (`videoedit studio
-  matte`). Never fake it with a guess at the silhouette.
-- Never cover the speaker's face or mouth with graphics.
+- Build depth consistently from layer order, scale, blur and shadow.
+- Graphics placed behind the speaker require a real subject matte (`videoedit studio matte`).
+  Never fake a silhouette.
+- Never cover the speaker's face or mouth with graphics (unless the brief intentionally plays
+  voice over full-frame visuals).
+- Position typography and imagery in response to the subject, with clear crops and breathing room.
 
-## Subject, image and text interaction
+## Execution restraint and coherence
 
-- Text should respond to the subject's position, not fight it.
-- The speaker is design material too: decide how the person is treated through
-  the video (natural, cropped, isolated, tonal, interacting with type, or left
-  alone on purpose), and keep that a considered system.
-- Images and screenshots need breathing room, a clear crop and a reason to be there.
-
-## Restraint
-
-- A moment earns a designed treatment only when the content gives it one. Many
-  moments should be the clean video, untouched.
-- Vary what you do: scale, crop, density, background and mode of the speaker. Repeating one trick across the
-  whole video reads as a template. Visual resets and quiet beats are part of the design.
-- Ask "what visual idea best communicates this meaning?", not "which layout can I reuse?".
-- Coherence: the same type, palette, easing family and margins throughout.
+- Implement designed visuals only on the beats the brief marks for them; leave untouched speaker
+  beats clean so visual rests and peaks actually register.
+- Keep one coherent typographic, color, margin and easing family across the whole composition.

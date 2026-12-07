@@ -180,12 +180,19 @@ def test_reference_evidence_drives_the_recommendation():
 
 
 def test_guidance_requires_the_reference_audit_and_challenges():
+    skill_dir = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "adaptive-visual-creative-director"
+    skill_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(skill_dir.rglob("*.md")))
+    for needle in ("USE", "ADAPT", "DO NOT USE", "Contradiction audit", "Stronger-Idea Gate",
+                   "INCLUDE / EXCLUDE / ASK_USER"):
+        assert needle in skill_text, needle
     text = (GUIDANCE / "03_brief_and_qa.md").read_text(encoding="utf-8")
-    for needle in ("USE", "ADAPT", "DO NOT USE", "contradiction check", "label, a chip, a box",
-                   "stronger semantic alternative", "INCLUDE", "EXCLUDE", "ASK_USER", "stop and wait"):
-        assert needle in text, needle
+    assert ".claude/skills/adaptive-visual-creative-director/SKILL.md" in text
+    for needle in ("USE", "ADAPT", "DO NOT USE", "contradiction check", "Stronger-Idea Gate",
+                   "label, a chip, a box", "stronger semantic alternative",
+                   "INCLUDE", "EXCLUDE", "ASK_USER", "stop\nand wait"):
+        assert needle in text or needle.replace("\n", " ") in " ".join(text.split()), needle
     for forbidden in ("Brand A", "video 4", "Video 4"):
-        assert forbidden not in text
+        assert forbidden not in text and forbidden not in skill_text
 
 
 def test_lint_flags_a_brief_without_the_audit(tmp_path):

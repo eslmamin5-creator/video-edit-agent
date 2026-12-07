@@ -295,8 +295,15 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "",
         (
             f"Creative-motion guidance version {manifest['creative_motion']['creative_motion_version']}. "
-            "You are the designer of this video; read `guidance/` first, then the request below."
+            "Follow the reading order below before touching `src/`."
         ),
+        "",
+        "## Reading and ownership order",
+        "",
+        "1. `.claude/skills/adaptive-visual-creative-director/SKILL.md` (and its `references/`): sole owner of **WHAT** and **WHY**.",
+        "2. `reference_analysis` (when present) -> `../brief.md` -> `../production_brief.md` (when compiled): treatment and storyboard.",
+        "3. `guidance/` (`01_principles.md`, `02_remotion.md`, `03_brief_and_qa.md`): Remotion execution contract and **HOW**.",
+        "4. Repo gates: `videoedit studio ...`, caption/moment presentation, and human approval (`--user-quote`).",
         "",
         "## User request (verbatim)",
         "",
@@ -354,19 +361,22 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "## Steps",
         "",
         (
-            "1. Understand the content, analyse the reference frames as a visual grammar, then write the creative "
-            "treatment and a timeline storyboard in `../brief.md` (free markdown; see `guidance/03_brief_and_qa.md`). "
-            "A short request does not mean a shallow treatment."
+            "1. Load `.claude/skills/adaptive-visual-creative-director/SKILL.md` first for WHAT/WHY: understand the "
+            "content, analyse the reference frames (`reference_analysis` when present), and write the creative "
+            "treatment and timeline storyboard in `../brief.md` (`../production_brief.md` when compiled; see "
+            "`guidance/03_brief_and_qa.md` for the workspace handoff contract). A short request does not mean a "
+            "shallow treatment."
         ),
         (
             "   In the brief, classify each important reference characteristic as USE / ADAPT / DO NOT USE with a "
-            "reason, run the contradiction check, and record the caption decision (INCLUDE / EXCLUDE / ASK_USER)."
+            "reason, run the contradiction check, and record the caption decision (INCLUDE / EXCLUDE / ASK_USER via "
+            "`videoedit caption-decision set`)."
         ),
         (
-            "2. Challenge the storyboard for repetition and timidity BEFORE writing substantial TSX; for each beat "
-            "ask whether it is just a label/chip/box/count/question mark and, if so, find a stronger idea."
+            "2. Run the Creative Director's self-challenge and Stronger-Idea Gate BEFORE writing substantial TSX "
+            "(challenge repetition, timidity, and any plain label/chip/box/count/question mark)."
         ),
-        "3. Prepare the assets it needs; register the designed moments in `../moments.json` (id, start, end, concept, why).",
+        "3. Follow `guidance/` for HOW: prepare assets and register designed moments in `../moments.json` (id, start, end, concept, why).",
         "4. Write Remotion TSX in `src/`.",
         "5. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
         "6. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",

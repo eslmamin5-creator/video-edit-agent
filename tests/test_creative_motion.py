@@ -169,9 +169,28 @@ def test_creative_motion_package_data_ships_with_the_package():
         assert (tpl / rel).is_file(), rel
     m = cm.manifest()
     assert m["creative_motion_version"] == cm.VERSION and m["guidance_digest"]
-    # user direction outranks inferred choices, stated in the product-owned guidance itself
-    text = " ".join(p.read_text(encoding="utf-8") for p in cm.guidance_files()).lower()
+    # user direction outranks inferred choices, and WHAT/WHY delegates to the Creative Director skill
+    raw = " ".join(p.read_text(encoding="utf-8") for p in cm.guidance_files())
+    assert ".claude/skills/adaptive-visual-creative-director/SKILL.md" in raw
+    text = raw.lower()
     assert "user" in text and "reference" in text and "brand" in text
+
+
+def test_workspace_instructions_state_unified_loading_order(tmp_path):
+    manifest = {
+        "clean": {"duration_s": 3, "width": 320, "height": 568, "fps": 30},
+        "references": [],
+        "brand": {"present": False},
+        "creative_motion": {"creative_motion_version": cm.VERSION},
+    }
+    instr = workspace._instructions(manifest, "اعمل مونتاج", tmp_path)
+    p_skill = instr.index(".claude/skills/adaptive-visual-creative-director/SKILL.md")
+    p_brief = instr.index("../brief.md")
+    p_prod = instr.index("../production_brief.md")
+    p_how = instr.index("`guidance/`")
+    p_gates = instr.index("Repo gates:")
+    assert p_skill < p_brief < p_prod < p_how < p_gates
+    assert "reference_analysis" in instr
 
 
 def test_hatch_wheel_does_not_exclude_package_data():
@@ -194,6 +213,7 @@ def test_workspace_has_clean_video_transcript_references_brand_guidance_and_requ
     assert [p.name for p in cm.guidance_files()] == sorted(p.name for p in (ws / "guidance").glob("*.md"))
     instr = (ws / "INSTRUCTIONS.md").read_text(encoding="utf-8")
     assert "make the number pop, keep it calm" in instr  # the user request, verbatim
+    assert ".claude/skills/adaptive-visual-creative-director/SKILL.md" in instr
     refs = built.manifest["references"]
     assert len(refs) == 2
     kinds = {r["kind"] for r in refs}
