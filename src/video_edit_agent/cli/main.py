@@ -11,9 +11,11 @@ Commands:
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import typer
+import typer.core
 from rich.console import Console
 
 from video_edit_agent import __version__
@@ -35,7 +37,16 @@ from video_edit_agent.core.project import ProjectPaths
 from video_edit_agent.localization.interface import t
 from video_edit_agent.review import state as review_state
 
-app = typer.Typer(help="videoedit — Arabic-first, model-agnostic AI video editing agent.")
+
+class _RootGroup(typer.core.TyperGroup):
+    """Preserves raw invocation tokens on `ctx.meta` so root callbacks can detect `--json` under `CliRunner` too."""
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        ctx.meta["raw_args"] = tuple(args)
+        return super().parse_args(ctx, args)
+
+
+app = typer.Typer(cls=_RootGroup, help="videoedit — Arabic-first, model-agnostic AI video editing agent.")
 app.add_typer(config_cli.app, name="config")
 app.add_typer(setup_cli.app, name="setup")
 app.add_typer(studio_cli.app, name="studio")
@@ -85,12 +96,27 @@ def _root(
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
         raise typer.Exit()
-    _warn_on_checkout_mismatch()
+    _warn_on_checkout_mismatch(ctx.meta.get("raw_args"))
 
 
-def _warn_on_checkout_mismatch() -> None:
+def _is_json_invocation(raw_args: Sequence[str] | None = None) -> bool:
+    import sys
+
+    tokens = sys.argv[1:] if raw_args is None else raw_args
+    for tok in tokens:
+        if tok == "--":
+            break
+        if tok == "--json" or (tok.startswith("--json=") and tok.split("=", 1)[1].strip().lower() not in {"0", "false", "no"}):
+            return True
+    return False
+
+
+def _warn_on_checkout_mismatch(raw_args: Sequence[str] | None = None) -> None:
     """If the current directory is inside a videoedit checkout other than the one whose code is running, say so on
-    stderr before doing anything (a stale global install silently executing another worktree). Cheap: no git."""
+    stderr before doing anything (a stale global install silently executing another worktree). Suppressed when
+    `--json` is requested so machine-readable output stays valid JSON. Cheap: no git."""
+    if _is_json_invocation(raw_args):
+        return
     import sys
 
     from video_edit_agent.bootstrap import shared_runtime

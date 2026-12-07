@@ -28,6 +28,10 @@ def _out(text: str = "") -> None:
     console.print(text, markup=False)
 
 
+def _json_out(payload: object) -> None:
+    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
 def lang_of() -> str:
     from video_edit_agent.core.config import AppConfig
 
@@ -85,7 +89,7 @@ def open_project(
     inv = discover_project(p)
     resumed = inv.has_edit_state
     if as_json:
-        _out(json.dumps({"inventory": inv.as_dict(), "status": status_mod.collect_status(p)}, ensure_ascii=False, indent=2))
+        _json_out({"inventory": inv.as_dict(), "status": status_mod.collect_status(p)})
         home.remember_project(inv.folder, inv.source)
         return
     _out(t("p4_open_found", lang, folder=inv.folder))
@@ -110,7 +114,7 @@ def status(
     p = resolve_target(target)
     data = status_mod.collect_status(p)
     if as_json:
-        _out(json.dumps(data, ensure_ascii=False, indent=2))
+        _json_out(data)
         return
     for line in status_mod.render_status(data, lang):
         _out(line)
@@ -156,7 +160,8 @@ def check(
             for line in failures.explain("asr-model-missing", lang, detail=str(exc)).lines():
                 _out(line)
             raise typer.Exit(code=1) from exc
-        _out(t("p4_model_fetched", lang))
+        if not as_json:
+            _out(t("p4_model_fetched", lang))
     src = edit_dir = ws = None
     if video is not None:
         p = Path(video)
@@ -167,7 +172,7 @@ def check(
         ws = edit_dir / "creative" / "workspace"
     r = preflight.readiness(needs_asr=True, creative=creative, config=cfg, video=src, edit_dir=edit_dir, workspace=ws)
     if as_json:
-        _out(json.dumps(r.as_dict(), ensure_ascii=False, indent=2))
+        _json_out(r.as_dict())
         return
     _print_group(t("p4_check_basic", lang), r.basic, lang)
     _out(t("p4_check_basic_ready", lang) if r.basic_ready else "")

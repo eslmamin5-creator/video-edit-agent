@@ -247,6 +247,26 @@ def test_cli_check_json_splits_basic_from_creative(tmp_path):
     assert {n["key"] for n in data["creative"]} >= {"node", "remotion", "browser"}
 
 
+def test_cli_json_suppresses_checkout_mismatch_warning_while_human_mode_keeps_it(tmp_path, monkeypatch):
+    other_checkout = tmp_path / "another_videoedit_checkout"
+    _touch(other_checkout / "src" / "video_edit_agent" / "__init__.py", b"")
+    proj = tmp_path / "proj"
+    _touch(proj / "talk.mp4")
+    monkeypatch.chdir(other_checkout)
+
+    for argv in (["check", "--json"], ["open", str(proj), "--json"], ["status", str(proj), "--json"]):
+        out = runner.invoke(cli.app, argv)
+        assert out.exit_code == 0, out.output
+        assert "WARNING:" not in out.output
+        parsed = json.loads(out.output)
+        assert isinstance(parsed, dict)
+
+    human = runner.invoke(cli.app, ["guide"])
+    assert human.exit_code == 0, human.output
+    if shared_runtime.package_checkout_root() is not None:
+        assert "WARNING:" in human.output
+
+
 def test_cli_edit_on_folder_with_two_videos_lists_choices_and_changes_nothing(tmp_path):
     _touch(tmp_path / "a.mp4")
     _touch(tmp_path / "b.mp4")
