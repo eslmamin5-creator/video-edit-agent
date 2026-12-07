@@ -301,6 +301,88 @@ def _reference_analysis_findings(cdir: Path) -> list[Finding]:
     return findings
 
 
+def _load_json_dict(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _extra_allowed_text(cdir: Path) -> str:
+    parts: list[str] = []
+    for extra in (cdir / "request.txt", cdir / "script.txt", cdir / "approved_text.txt"):
+        if extra.is_file():
+            try:
+                parts.append(extra.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+    return "\n".join(parts)
+
+
+def _production_brief_findings(cdir: Path, ws: Path, meta: dict) -> list[Finding]:
+    """Technical contract check for `production_brief.md` and `production_brief.json`."""
+    from video_edit_agent.creative_motion import production_brief as pb_mod
+
+    md_path = pb_mod.production_brief_md_path(cdir)
+    json_path = pb_mod.production_brief_json_path(cdir)
+    findings: list[Finding] = []
+
+    if not md_path.is_file():
+        findings.append(Finding(
+            "warning",
+            "missing-production-brief",
+            "edit/creative/production_brief.md has not been compiled (run `videoedit studio compile-brief <video>`)",
+        ))
+
+    if json_path.is_file():
+        doc = pb_mod.load_production_brief(cdir)
+        transcript_doc = _load_json_dict(ws / "public" / "transcript.json")
+        ref_doc = _load_json_dict(cdir / "reference_analysis.json")
+        extra_text = _extra_allowed_text(cdir)
+        issues = pb_mod.validate_production_brief(
+            doc,
+            meta=meta,
+            transcript=transcript_doc,
+            reference_analysis=ref_doc,
+            allowed_extra_text=extra_text,
+            require_complete=False,
+        )
+        for issue in issues:
+            code = (
+                issue.code
+                if issue.code.startswith("production-brief-")
+                else f"production-brief-{issue.code}"
+            )
+            findings.append(Finding(issue.level, code, issue.message))
+        if (
+            isinstance(doc, dict)
+            and doc.get("status") == pb_mod.STATUS_DRAFT
+            and not any(f.code == "production-brief-incomplete" for f in findings)
+        ):
+            findings.append(Finding(
+                "warning",
+                "production-brief-incomplete",
+                "edit/creative/production_brief.json is in draft status; "
+                "complete all beat fields and verify with `videoedit studio check-brief <video>`.",
+            ))
+    elif md_path.is_file():
+        try:
+            md_text = md_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            md_text = ""
+        if not md_text.strip():
+            findings.append(Finding(
+                "error",
+                "production-brief-empty",
+                "edit/creative/production_brief.md is empty; compile a valid beat-level production brief.",
+            ))
+
+    return findings
+
+
 def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     """Technical checks only: workspace shape, missing assets, timing bounds, on-screen Arabic that is neither
     spoken, requested nor listed in `approved_text.txt`. It reports; it never edits text and never scores looks."""
@@ -332,6 +414,7 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
             ))
 
     out += _reference_analysis_findings(cdir)
+    out += _production_brief_findings(cdir, ws, meta)
 
     allowed = _allowed_text(cdir, ws)
     sources = [p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES]

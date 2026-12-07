@@ -603,6 +603,182 @@ def refs_cmd(
         console.print(ref_analysis_mod.redact_secrets(f"Saved Markdown: {md_path}"), markup=False)
 
 
+def _load_json_dict(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _extra_allowed_text(cdir: Path) -> str:
+    parts: list[str] = []
+    for extra in (cdir / "request.txt", cdir / "script.txt", cdir / "approved_text.txt"):
+        if extra.is_file():
+            try:
+                parts.append(extra.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+    return "\n".join(parts)
+
+
+@app.command("compile-brief")
+def compile_brief_cmd(
+    video: Path = typer.Argument(..., exists=True),
+    beats_file: Path | None = typer.Option(
+        None,
+        "--beats-file",
+        exists=True,
+        help="Optional JSON file with beat definitions (a list of beats or an object with 'beats', 'title', 'creative_direction_summary').",
+    ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Overwrite an existing production_brief.md / production_brief.json.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit pure machine-readable JSON.",
+    ),
+):
+    """Compile edit/creative/brief.md into beat-level edit/creative/production_brief.md (+ .json)."""
+    from video_edit_agent.creative_motion import production_brief as pb_mod
+
+    edit_dir, _ = _need_workspace(video)
+    cdir = workspace.creative_dir(edit_dir)
+
+    beats: list[dict] | None = None
+    title: str | None = None
+    creative_direction_summary: str | None = None
+    status: str | None = None
+
+    try:
+        if beats_file is not None:
+            raw = json.loads(Path(beats_file).read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                beats = raw
+            elif isinstance(raw, dict):
+                raw_beats = raw.get("beats")
+                if not isinstance(raw_beats, list):
+                    raise TypeError("beats-file JSON object must include a 'beats' list.")
+                beats = raw_beats
+                if raw.get("title") is not None:
+                    title = str(raw["title"])
+                if raw.get("creative_direction_summary") is not None:
+                    creative_direction_summary = str(raw["creative_direction_summary"])
+                if raw.get("status") is not None:
+                    status = str(raw["status"])
+            else:
+                raise TypeError("beats-file JSON must be a list of beats or an object containing 'beats'.")
+
+        doc = pb_mod.compile_production_brief(
+            cdir,
+            beats=beats,
+            title=title,
+            creative_direction_summary=creative_direction_summary,
+            status=status,
+            overwrite=overwrite,
+        )
+    except (FileNotFoundError, TypeError, ValueError, runtime_mod.StudioUnavailable) as exc:
+        if json_output:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            console.print(str(exc), style="red", markup=False)
+        raise typer.Exit(code=1) from exc
+
+    md_path = pb_mod.production_brief_md_path(cdir)
+    json_path = pb_mod.production_brief_json_path(cdir)
+    if json_output:
+        payload = {
+            "ok": True,
+            "status": doc.get("status"),
+            "beat_count": len(doc.get("beats") or []),
+            "markdown_path": str(md_path),
+            "json_path": str(json_path) if json_path.is_file() else None,
+            "production_brief": doc,
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    console.print(
+        f"Production brief compiled: status={doc.get('status', '?')} beats={len(doc.get('beats') or [])}",
+        markup=False,
+    )
+    console.print(f"Saved Markdown: {md_path}", markup=False)
+    if json_path.is_file():
+        console.print(f"Saved JSON: {json_path}", markup=False)
+
+
+@app.command("check-brief")
+def check_brief_cmd(
+    video: Path = typer.Argument(..., exists=True),
+    require_complete: bool = typer.Option(
+        True,
+        "--require-complete/--allow-draft",
+        help="Require status=complete and all beat fields populated (use --allow-draft to permit draft status).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit pure machine-readable JSON.",
+    ),
+):
+    """Validate edit/creative/production_brief.json against meta.json, transcript, references, and dialect guard."""
+    from video_edit_agent.creative_motion import production_brief as pb_mod
+
+    edit_dir, _ = _need_workspace(video)
+    cdir = workspace.creative_dir(edit_dir)
+    ws = workspace.workspace_dir(edit_dir)
+    json_path = pb_mod.production_brief_json_path(cdir)
+    md_path = pb_mod.production_brief_md_path(cdir)
+
+    if not json_path.is_file():
+        issues = [
+            pb_mod.ValidationIssue(
+                "error",
+                "missing-file",
+                "edit/creative/production_brief.json is missing; run `videoedit studio compile-brief <video>` first.",
+            )
+        ]
+    else:
+        doc = pb_mod.load_production_brief(cdir)
+        meta = _load_json_dict(ws / "public" / "meta.json")
+        transcript_doc = _load_json_dict(ws / "public" / "transcript.json")
+        ref_doc = _load_json_dict(cdir / "reference_analysis.json")
+        extra_text = _extra_allowed_text(cdir)
+        issues = pb_mod.validate_production_brief(
+            doc,
+            meta=meta,
+            transcript=transcript_doc,
+            reference_analysis=ref_doc,
+            allowed_extra_text=extra_text,
+            require_complete=require_complete,
+        )
+
+    has_errors = any(i.level == "error" for i in issues)
+    issues_dicts = [i.as_dict() for i in issues]
+    if json_output:
+        payload = {
+            "ok": not has_errors,
+            "present": json_path.is_file(),
+            "markdown_present": md_path.is_file(),
+            "issues": issues_dicts,
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        if not issues_dicts:
+            console.print("Production brief is valid.", markup=False)
+        else:
+            for item in issues_dicts:
+                style = "red" if item["level"] == "error" else "yellow"
+                console.print(f"{item['level']} {item['code']}: {item['message']}", style=style, markup=False)
+    if has_errors:
+        raise typer.Exit(code=1)
+
+
 @app.command("lint")
 def lint(video: Path = typer.Argument(..., exists=True)):
     """Technical checks only: workspace shape, missing assets, moment timing, unspoken on-screen Arabic."""

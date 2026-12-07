@@ -2,6 +2,8 @@
 
     edit/creative/
       brief.md               written by the model (never overwritten here)
+      production_brief.md    mandatory beat-level production brief (compiled from brief.md before TSX)
+      production_brief.json  structured companion to production_brief.md (for lint / asset routing)
       reference_analysis.json  durable structured reference analysis (written by `studio refs` / model)
       reference_analysis.md    readable summary of reference_analysis.json
       moments.json           the model's thin registry (never overwritten here)
@@ -303,7 +305,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         "## Reading and ownership order",
         "",
         "1. `.claude/skills/adaptive-visual-creative-director/SKILL.md` (and its `references/`): sole owner of **WHAT** and **WHY**.",
-        "2. `../reference_analysis.json` / `../reference_analysis.md` (when present) -> `../brief.md` -> `../production_brief.md` (when compiled): treatment and storyboard.",
+        "2. `../reference_analysis.json` / `../reference_analysis.md` (when present) -> `../brief.md` -> `../production_brief.md` (mandatory per-beat spec before TSX): treatment and production brief.",
         "3. `guidance/` (`01_principles.md`, `02_remotion.md`, `03_brief_and_qa.md`): Remotion execution contract and **HOW**.",
         "4. Repo gates: `videoedit studio ...`, caption/moment presentation, and human approval (`--user-quote`).",
         "",
@@ -360,6 +362,15 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
     if docs:
         lines.append(f"- `docs/`: {len(docs)} script/notes file(s) the user supplied: "
                      + ", ".join(f"`{d['file']}`" for d in docs) + ". Spoken wording stays as spoken.")
+    prod_brief = manifest.get("production_brief") or {}
+    pb_status = (
+        "present"
+        if prod_brief.get("present")
+        else "not yet compiled; run `videoedit studio compile-brief <video>`"
+    )
+    lines.append(
+        f"- `../production_brief.md` (and `../production_brief.json`): mandatory beat-level production brief ({pb_status})."
+    )
     lines += [
         "",
         "## Order of authority",
@@ -375,9 +386,8 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "1. Load `.claude/skills/adaptive-visual-creative-director/SKILL.md` first for WHAT/WHY: understand the "
             "content, prepare/review `../reference_analysis.json` (`../reference_analysis.md`) with "
             "`videoedit studio refs <video> [--use-gemini]` when references exist, and write the creative "
-            "treatment and timeline storyboard in `../brief.md` (`../production_brief.md` when compiled; see "
-            "`guidance/03_brief_and_qa.md` for the workspace handoff contract). A short request does not mean a "
-            "shallow treatment."
+            "treatment and timeline storyboard in `../brief.md` (see `guidance/03_brief_and_qa.md` for the "
+            "workspace handoff contract). A short request does not mean a shallow treatment."
         ),
         (
             "   In the brief, classify each important reference characteristic as USE / ADAPT / DO NOT USE with a "
@@ -388,17 +398,24 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "2. Run the Creative Director's self-challenge and Stronger-Idea Gate BEFORE writing substantial TSX "
             "(challenge repetition, timidity, and any plain label/chip/box/count/question mark)."
         ),
-        "3. Follow `guidance/` for HOW: prepare assets and register designed moments in `../moments.json` (id, start, end, concept, why).",
-        "4. Write Remotion TSX in `src/`.",
-        "5. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
-        "6. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
-        "7. `videoedit studio lint <video>` for technical checks only.",
         (
-            "8. STOP after presenting. Approval (`moment approve`, `full-review allow|approve`) needs the user's "
+            "3. Compile and validate the mandatory beat-level `../production_brief.md` (`../production_brief.json`) "
+            "between `../brief.md` and TSX with `videoedit studio compile-brief <video>` and "
+            "`videoedit studio check-brief <video>` (every beat defines timing, meaning, free-text medium, "
+            "composition, speaker treatment, assets, depth/opacity, color, motion lifecycle, sound cues, "
+            "transitions, Remotion constraints, rejected shortcuts, and scene acceptance criteria)."
+        ),
+        "4. Follow `guidance/` for HOW: prepare assets and register designed moments in `../moments.json` (id, start, end, concept, why).",
+        "5. Write Remotion TSX in `src/`.",
+        "6. `videoedit studio render <video> --moment <id>` (or `--start/--end`): preview + contact sheet.",
+        "7. Look at the frames, compare with the reference frames, revise the TSX, render again; then check the whole sequence.",
+        "8. `videoedit studio lint <video>` for technical checks only.",
+        (
+            "9. STOP after presenting. Approval (`moment approve`, `full-review allow|approve`) needs the user's "
             "own words via `--user-quote`; never approve, add user notes or grant permission yourself."
         ),
         "",
-        "Tools: `videoedit studio status|install|refs|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis).",
+        "Tools: `videoedit studio status|install|refs|compile-brief|check-brief|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis, and `compile-brief|check-brief` for `../production_brief.md`).",
         "",
         "## Runtime note",
         "",
@@ -479,6 +496,11 @@ def build_workspace(
             "json": "reference_analysis.json",
             "markdown": "reference_analysis.md",
             "present": (cdir / "reference_analysis.json").is_file(),
+        },
+        "production_brief": {
+            "markdown": "production_brief.md",
+            "json": "production_brief.json",
+            "present": (cdir / "production_brief.md").is_file(),
         },
         "documents": doc_entries,
         "brand": brand_info,
