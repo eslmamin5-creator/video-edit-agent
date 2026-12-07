@@ -61,6 +61,10 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Untracked duplicate copies of agent skills (the product-owned skill lives in
+# .claude/skills/adaptive-visual-creative-director/; never re-add copies here)
+.agents/
+
 # Local Claude Code tooling state (not project content)
 .claude/*
 !.claude/skills/
