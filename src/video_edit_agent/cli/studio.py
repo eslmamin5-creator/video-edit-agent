@@ -406,6 +406,7 @@ def render(
         audio = audio_check.check_render_audio(
             out, ws / "public" / "clean.mp4",
             allow_silent=allow_silent or audio_check.is_intentionally_silent(cdir),
+            creative_dir=cdir,
         )
     except (RuntimeError, ValueError) as exc:
         console.print(f"[red]Could not verify the audio of the render: {exc}[/red]")
@@ -414,6 +415,8 @@ def render(
         for problem in audio.problems:
             console.print(f"[bold red]AUDIO: {problem}[/bold red]")
         raise typer.Exit(code=1)
+    for warning in audio.warnings:
+        console.print(f"AUDIO WARNING: {warning}", style="yellow", markup=False)
     if audio.intentionally_silent and not audio.has_audio:
         console.print("Audio: none (declared intentionally silent).")
     else:
@@ -467,17 +470,30 @@ def matte(
         tools.MATTE_DEFAULT_WIDTH, "--width",
         help="Cutout pixel width (0 = full canvas). Smaller is much faster; Remotion scales it to the canvas.",
     ),
+    sample_fps: float | None = typer.Option(
+        None, "--sample-fps",
+        help="Mask sampling rate in fps (default 6.0; raise for fast motion).",
+    ),
+    qa: bool = typer.Option(
+        True, "--qa/--no-qa",
+        help="Generate high-contrast edge QA sheet in edit/creative/qa/matte_<name>_edges.jpg.",
+    ),
 ):
     """Cut the speaker out of the clean video (alpha WebM in public/matte/) for use as a layer in your TSX."""
     edit_dir, _ = _need_workspace(video)
     ws = workspace.workspace_dir(edit_dir)
     try:
-        res = tools.make_matte(ws, ws / "public" / "clean.mp4", ProjectPaths.for_source(Path(video)).cache_dir,
-                               start=start, end=end, name=name, width=width or None)
+        res = tools.make_matte(
+            ws, ws / "public" / "clean.mp4", ProjectPaths.for_source(Path(video)).cache_dir,
+            start=start, end=end, name=name, width=width or None,
+            sample_fps=sample_fps, generate_qa=qa,
+        )
     except (runtime_mod.StudioUnavailable, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"Matte ready: staticFile(\"{res.public_name}\")  (covers {start}s..{end}s of the clean video)")
+    if res.qa_sheet_path is not None:
+        console.print(f"Matte edge QA sheet: {res.qa_sheet_path}")
 
 
 @app.command("refs")

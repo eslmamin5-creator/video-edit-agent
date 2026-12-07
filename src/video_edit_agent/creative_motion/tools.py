@@ -117,6 +117,8 @@ def _project_temp(workspace: Path) -> temp_mod.TempRoot:
 class MatteResult:
     path: Path
     public_name: str  # what to pass to staticFile()
+    sample_fps: float = 6.0
+    qa_sheet_path: Path | None = None
 
 
 MATTE_DEFAULT_WIDTH = 1080
@@ -131,20 +133,76 @@ def _matte_size(canvas_w: int, canvas_h: int, width: int | None) -> tuple[int, i
     return w, h
 
 
+def _safe_matte_name(name: str) -> str:
+    return re.sub(r"[^\w\-]+", "_", name).strip("_") or "matte"
+
+
+def extract_matte_qa_sheet(
+    clean_video: Path,
+    matte_video: Path,
+    out_path: Path | None = None,
+    *,
+    creative_dir: Path | None = None,
+    name: str | None = None,
+    start: float = 0.0,
+    end: float | None = None,
+    count: int = 4,
+    thumb_width: int = 360,
+) -> Path:
+    """Generate a high-contrast edge QA sheet (`original | checkerboard | magenta`) for a matte video."""
+    from video_edit_agent.subject.compositor import build_matte_edge_qa_sheet
+
+    matte_path = Path(matte_video)
+    if out_path is None:
+        cdir = Path(creative_dir) if creative_dir is not None else None
+        if cdir is None:
+            if (
+                matte_path.parent.name == "matte"
+                and len(matte_path.parents) >= 3
+                and matte_path.parents[1].name == "public"
+                and matte_path.parents[2].name == "workspace"
+            ):
+                cdir = matte_path.parents[3]
+            else:
+                raise StudioUnavailable("creative_dir or out_path is required to write the matte QA sheet.")
+        safe = _safe_matte_name(name or matte_path.stem)
+        out_path = cdir / "qa" / f"matte_{safe}_edges.jpg"
+
+    try:
+        res = build_matte_edge_qa_sheet(
+            Path(clean_video),
+            matte_path,
+            Path(out_path),
+            start=start,
+            end=end,
+            count=count,
+            thumb_width=thumb_width,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        raise StudioUnavailable(f"Could not generate matte edge QA sheet: {exc}") from exc
+    return res.qa_sheet_path
+
+
 def make_matte(
     workspace: Path, clean_video: Path, cache_dir: Path, *, start: float, end: float, name: str,
     width: int | None = MATTE_DEFAULT_WIDTH,
+    sample_fps: float | None = None,
+    generate_qa: bool = True,
+    qa_dir: Path | None = None,
 ) -> MatteResult:
     """Subject cutout (alpha WebM) of the clean video between start..end, staged under public/matte/.
     It is a primitive: where the cutout goes in the layer stack is the model's decision in TSX.
 
     `width` is the cutout's pixel width (height follows the canvas aspect). Edge refinement costs
     roughly with pixel count, so the default is a practical creative size; Remotion scales the layer
-    to the canvas. Pass `None` for full canvas resolution. An identical request is reused, not redone."""
+    to the canvas. Pass `None` for full canvas resolution. `sample_fps` overrides the mask sampling
+    rate (default 6.0 fps; raise for fast motion). An identical request is reused, not redone."""
     from video_edit_agent.core.media import run
     from video_edit_agent.subject import detect
     from video_edit_agent.subject.compositor import render_subject_cutout
+    from video_edit_agent.subject.segment import resolve_sample_fps
 
+    eff_fps = resolve_sample_fps(sample_fps)
     if not detect.is_available():
         raise StudioUnavailable(
             "Subject isolation is not available (needs the 'subject' extra: mediapipe + opencv). "
@@ -154,20 +212,48 @@ def make_matte(
         raise ValueError("matte range is empty")
     meta = _meta(workspace)
     size = _matte_size(int(meta["width"]), int(meta["height"]), width)
-    safe = re.sub(r"[^\w\-]+", "_", name).strip("_") or "matte"
+    safe = _safe_matte_name(name)
     out = Path(workspace) / "public" / "matte" / f"{safe}.webm"
     out.parent.mkdir(parents=True, exist_ok=True)
     stamp = out.with_suffix(".webm.key")
+    qa_root = Path(qa_dir) if qa_dir is not None else (Path(workspace).parent / "qa")
+    qa_out = qa_root / f"matte_{safe}_edges.jpg"
     try:
         cv = Path(clean_video)
         st = cv.stat()
-        key = f"{cv.name}|{st.st_size}|{int(st.st_mtime)}|{start:.3f}|{end:.3f}|{size[0]}x{size[1]}|{float(meta['fps']):.4f}"
+        key = (
+            f"{cv.name}|{st.st_size}|{int(st.st_mtime)}|{start:.3f}|{end:.3f}|"
+            f"{size[0]}x{size[1]}|{float(meta['fps']):.4f}|{eff_fps:.2f}"
+        )
     except OSError:
         key = ""
+
+    def _maybe_qa(*, cache_hit: bool) -> Path | None:
+        if not generate_qa:
+            return None
+        if cache_hit and qa_out.is_file():
+            return qa_out
+        try:
+            return extract_matte_qa_sheet(
+                Path(clean_video),
+                out,
+                qa_out,
+                start=start,
+                end=end,
+            )
+        except StudioUnavailable:
+            return None
+
     if key and out.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == key:
-        return MatteResult(path=out, public_name=f"matte/{out.name}")  # same window and size: reuse
+        return MatteResult(
+            path=out,
+            public_name=f"matte/{out.name}",
+            sample_fps=eff_fps,
+            qa_sheet_path=_maybe_qa(cache_hit=True),
+        )  # same window, size, and sample_fps: reuse
     cut = render_subject_cutout(
-        Path(clean_video), start, end, Path(cache_dir), output_fps=float(meta["fps"]),
+        Path(clean_video), start, end, Path(cache_dir),
+        sample_fps=eff_fps, output_fps=float(meta["fps"]),
         output_size=size, refine=True,
     )
     if cut is None:
@@ -181,7 +267,12 @@ def make_matte(
         raise StudioUnavailable(f"Could not encode the alpha cutout as WebM: {proc.stderr[-400:]}")
     if key:
         stamp.write_text(key, encoding="utf-8")
-    return MatteResult(path=out, public_name=f"matte/{out.name}")
+    return MatteResult(
+        path=out,
+        public_name=f"matte/{out.name}",
+        sample_fps=eff_fps,
+        qa_sheet_path=_maybe_qa(cache_hit=False),
+    )
 
 
 # --- lint (technical validity only) --------------------------------------------------------------------------
@@ -230,29 +321,147 @@ def _has_audible_source(texts: list[str]) -> bool:
     return False
 
 
+_VOLUME_ATTR_RE = re.compile(r"\bvolume\s*=")
+_REMOTE_AUDIO_URL_RE = re.compile(r"\bsrc\s*=\s*(?:\{\s*)?([\"'`])https?://", re.IGNORECASE)
+
+
+def _iter_audio_elements(text: str) -> list[str]:
+    """Extract `<Audio ...>` / `<Html5Audio ...>` attribute bodies without breaking on `=>` inside JSX props."""
+    elements: list[str] = []
+    n = len(text)
+    for m in _AUDIO_TAG_RE.finditer(text):
+        i = m.end()
+        brace_depth = 0
+        quote: str | None = None
+        escaped = False
+        while i < n:
+            ch = text[i]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+            elif ch == ">" and brace_depth == 0:
+                elements.append(text[m.end() : i])
+                break
+            i += 1
+    return elements
+
+
+def _documented_audio_paths(cdir: Path) -> tuple[bool, set[str]]:
+    """Return `(has_manifest_context, documented_public_paths)` from `manifest.json` and `asset_manifest.json`."""
+    manifest = _load_json_dict(cdir / "manifest.json")
+    asset_manifest = _load_json_dict(cdir / "asset_manifest.json")
+    has_context = manifest is not None or asset_manifest is not None
+    documented: set[str] = set()
+
+    if isinstance(manifest, dict) and isinstance(manifest.get("audio"), list):
+        for entry in manifest["audio"]:
+            if isinstance(entry, dict):
+                pub = entry.get("public") or entry.get("public_path")
+                if isinstance(pub, str) and pub.strip():
+                    documented.add(pub.strip().replace("\\", "/").lstrip("./"))
+
+    if isinstance(asset_manifest, dict):
+        for key in ("audio_assets", "assets"):
+            items = asset_manifest.get(key)
+            if isinstance(items, list):
+                for entry in items:
+                    if isinstance(entry, dict):
+                        pub = entry.get("public_path") or entry.get("public")
+                        if isinstance(pub, str) and pub.strip():
+                            documented.add(pub.strip().replace("\\", "/").lstrip("./"))
+    return has_context, documented
+
+
+def _secondary_audio_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
+    """Validate secondary `<Audio>` / `<Html5Audio>` elements for local staging, documentation, and volume."""
+    findings: list[Finding] = []
+    has_context, documented = _documented_audio_paths(cdir)
+    for p in sources:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        rel = p.relative_to(ws).as_posix()
+        for attrs in _iter_audio_elements(text):
+            if _REMOTE_AUDIO_URL_RE.search(attrs):
+                findings.append(Finding(
+                    "error",
+                    "remote-audio-source",
+                    f"{rel}: secondary <Audio> uses a remote URL; stage licensed local audio under public/sfx/ instead.",
+                ))
+                continue
+            sf = _STATIC_FILE_RE.search(attrs)
+            if sf is None:
+                if not _VOLUME_ATTR_RE.search(attrs):
+                    findings.append(Finding(
+                        "warning",
+                        "secondary-audio-missing-volume",
+                        f"{rel}: <Audio> has no explicit volume prop; set volume (< 1.0 or ducked) to protect voice clarity.",
+                    ))
+                continue
+            ref = sf.group("p")
+            if "${" in ref:
+                if not _VOLUME_ATTR_RE.search(attrs):
+                    findings.append(Finding(
+                        "warning",
+                        "secondary-audio-missing-volume",
+                        f"{rel}: secondary <Audio> staticFile('{ref}') has no explicit volume prop; set volume (< 1.0 or ducked) to protect voice clarity.",
+                    ))
+                continue
+            norm_ref = ref.strip().replace("\\", "/").lstrip("./")
+            if norm_ref in _CORE_STATIC_FILES:
+                continue
+            if has_context and norm_ref not in documented:
+                findings.append(Finding(
+                    "warning",
+                    "undocumented-secondary-audio",
+                    f"{rel}: secondary <Audio> staticFile('{ref}') is not documented with source/license in manifest.json or asset_manifest.json.",
+                ))
+            if not _VOLUME_ATTR_RE.search(attrs):
+                findings.append(Finding(
+                    "warning",
+                    "secondary-audio-missing-volume",
+                    f"{rel}: secondary <Audio> staticFile('{ref}') has no explicit volume prop; set volume (< 1.0 or ducked) to protect voice clarity.",
+                ))
+    return findings
+
+
 def _audio_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
     from video_edit_agent.creative_motion import audio_check
 
+    findings = _secondary_audio_findings(cdir, ws, sources)
     if audio_check.is_intentionally_silent(cdir):
-        return []
+        return findings
     clean = ws / "public" / "clean.mp4"
     try:
         from video_edit_agent.core.media import probe
 
         speaks = probe(clean).has_audio
     except Exception:  # noqa: BLE001 - lint reports; an unreadable probe is the render's problem
-        return []
+        return findings
     if not speaks:
-        return []
+        return findings
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in sources]
     if _has_audible_source(texts):
-        return []
-    return [Finding(
+        return findings
+    findings.append(Finding(
         "error", "no-audible-source",
         "the clean video has speech but no composition source plays audio (every video layer is muted and there is "
         "no <Audio>): the render would be silent. Add <Audio src={staticFile('clean.mp4')} />, or declare the video "
         "silent with `videoedit studio silent <video>`.",
-    )]
+    ))
+    return findings
 
 
 def _reference_analysis_findings(cdir: Path) -> list[Finding]:
@@ -612,4 +821,4 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     return out
 
 
-__all__ = ["Finding", "MatteResult", "frame_range", "lint", "make_matte", "render"]
+__all__ = ["Finding", "MatteResult", "extract_matte_qa_sheet", "frame_range", "lint", "make_matte", "render"]

@@ -38,6 +38,7 @@ from video_edit_agent.advanced.refs import (
 from video_edit_agent.core.media import probe
 from video_edit_agent.core.schemas import EDL, Transcript
 from video_edit_agent.creative_motion import frames as frames_mod
+from video_edit_agent.sound.registry import load_registry, load_registry_dir
 
 CREATIVE_DIRNAME = "creative"
 REMOTION_CONTRACT_DIRNAME = "remotion_contract"
@@ -49,6 +50,8 @@ REMOTION_CONTRACT_FILES = (
     "workspace_and_runtime.md",
 )
 _MAX_BRAND_FILE_BYTES = 50 * 1024 * 1024
+AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"})
+_SKIP_AUDIO_SCAN_DIRS = frozenset({"edit", "output", "renders", "cache"})
 
 
 def creative_dir(edit_dir: Path) -> Path:
@@ -313,6 +316,185 @@ def _stage_brand(brand_source, ws: Path) -> dict:
     return info
 
 
+def _is_under(path: Path, parent: Path | None) -> bool:
+    if parent is None:
+        return False
+    try:
+        path.resolve().relative_to(Path(parent).resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _iter_audio_files(root_dir: Path, *, skip_dirs: frozenset[str] = frozenset()) -> list[Path]:
+    if not root_dir.is_dir():
+        return []
+    found: list[Path] = []
+    for p in sorted(root_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        try:
+            rel_parts = p.relative_to(root_dir).parts
+        except ValueError:
+            rel_parts = (p.name,)
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        if skip_dirs and any(part.lower() in skip_dirs for part in rel_parts[:-1]):
+            continue
+        if p.suffix.lower() in AUDIO_EXTS:
+            found.append(p)
+    return found
+
+
+def _unique_sfx_dest_name(src: Path, used_names_lower: set[str]) -> str:
+    stem = _safe_name(src.stem)
+    ext = src.suffix.lower()
+    candidate = f"{stem}{ext}"
+    if candidate.lower() not in used_names_lower:
+        used_names_lower.add(candidate.lower())
+        return candidate
+    idx = 2
+    while True:
+        candidate = f"{stem}_{idx}{ext}"
+        if candidate.lower() not in used_names_lower:
+            used_names_lower.add(candidate.lower())
+            return candidate
+        idx += 1
+
+
+def _update_asset_manifest_audio(creative_dir: Path | None, entries: list[dict]) -> None:
+    if creative_dir is None:
+        return
+    manifest_file = Path(creative_dir) / "asset_manifest.json"
+    if not manifest_file.is_file():
+        return
+    try:
+        doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict):
+        return
+    doc["audio_assets"] = entries
+    manifest_file.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def stage_audio_assets(
+    ws: Path,
+    *,
+    creative_dir: Path | None = None,
+    sfx_dir: Path | None = None,
+    brand_folder: Path | None = None,
+    user_audio_files: list[Path] | None = None,
+    project_root: Path | None = None,
+    record_in_asset_manifest: bool = True,
+) -> list[dict]:
+    """Stage verified user, brand, and licensed SFX audio assets into `ws/public/sfx/`.
+
+    Returns path-free manifest entries (never persists private absolute paths).
+    """
+    pub_sfx = Path(ws) / "public" / "sfx"
+    entries: list[dict] = []
+    seen_content: set[tuple[int, str]] = set()
+    used_names_lower: set[str] = set()
+
+    def _try_stage(
+        src: Path,
+        *,
+        source: str,
+        license_label: str,
+        category: str | None = None,
+        registry_id: str | None = None,
+    ) -> None:
+        p = Path(src)
+        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in AUDIO_EXTS:
+            return
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return
+        if size > _MAX_BRAND_FILE_BYTES:
+            return
+        sha = file_sha(p)
+        content_key = (size, sha)
+        if content_key in seen_content:
+            return
+        seen_content.add(content_key)
+        dest_name = _unique_sfx_dest_name(p, used_names_lower)
+        _place(p, pub_sfx / dest_name)
+        entry: dict = {
+            "id": f"audio-{len(entries) + 1:02d}",
+            "name": p.name,
+            "public": f"sfx/{dest_name}",
+            "source": source,
+            "license": license_label,
+            "sha": sha,
+        }
+        if category is not None:
+            entry["category"] = category
+        if registry_id is not None:
+            entry["registry_id"] = registry_id
+        entries.append(entry)
+
+    # 1. User-supplied audio files + optional project_root/sfx and project_root/audio
+    for src in user_audio_files or []:
+        _try_stage(Path(src), source="user_audio", license_label="user_supplied")
+    if project_root is not None:
+        pr = Path(project_root)
+        for sub in ("sfx", "audio"):
+            for p in _iter_audio_files(pr / sub, skip_dirs=_SKIP_AUDIO_SCAN_DIRS):
+                _try_stage(p, source="user_audio", license_label="user_supplied")
+
+    # Load registry upfront so brand_folder/sfx entries governed by registry.json are handled in step 3
+    b_folder = Path(brand_folder) if brand_folder is not None else None
+    registry = load_registry(directory=sfx_dir, brand_dir=b_folder)
+    registry_handled_paths: set[Path] = set()
+    for reg in (registry, load_registry_dir(b_folder / "sfx") if b_folder is not None else None):
+        if reg is None:
+            continue
+        for asset in reg.assets:
+            resolved = reg.path(asset.id)
+            if resolved is not None:
+                try:
+                    registry_handled_paths.add(resolved.resolve())
+                except OSError:
+                    registry_handled_paths.add(resolved)
+
+    # 2. Brand audio files under brand_folder/audio (or brand_folder/sfx when not handled by registry)
+    if b_folder is not None and b_folder.is_dir():
+        for p in _iter_audio_files(b_folder / "audio"):
+            _try_stage(p, source="brand_audio", license_label="brand_owned")
+        for p in _iter_audio_files(b_folder / "sfx"):
+            try:
+                resolved_p = p.resolve()
+            except OSError:
+                resolved_p = p
+            if resolved_p in registry_handled_paths:
+                continue
+            _try_stage(p, source="brand_audio", license_label="brand_owned")
+
+    # 3. Licensed SFX registry entries (empty repo default stages nothing cleanly)
+    if not registry.empty:
+        for asset in registry.assets:
+            license_str = asset.license.strip() if isinstance(asset.license, str) else ""
+            if not license_str:
+                continue
+            resolved = registry.path(asset.id)
+            if resolved is None or not resolved.is_file():
+                continue
+            src_kind = "brand_sfx_pack" if _is_under(resolved, b_folder) else "licensed_sfx_pack"
+            _try_stage(
+                resolved,
+                source=src_kind,
+                license_label=license_str,
+                category=asset.category.value,
+                registry_id=asset.id,
+            )
+
+    if record_in_asset_manifest:
+        _update_asset_manifest_audio(creative_dir, entries)
+    return entries
+
+
 def _public_relpath(path: Path, root: Path) -> str:
     """A project-relative path when the file is inside the project, else just its name: never an absolute path."""
     try:
@@ -392,6 +574,16 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
     if docs:
         lines.append(f"- `docs/`: {len(docs)} script/notes file(s) the user supplied: "
                      + ", ".join(f"`{d['file']}`" for d in docs) + ". Spoken wording stays as spoken.")
+    audio_entries = manifest.get("audio") or []
+    if audio_entries:
+        lines.append(
+            f"- `public/sfx/`: {len(audio_entries)} staged audio asset(s). "
+            "Pass an explicit `volume` prop on secondary `<Audio>` elements and preserve voice clarity above SFX/music:"
+        )
+        for a in audio_entries:
+            lines.append(
+                f"  - `{a['public']}` (source: `{a['source']}`, license: `{a['license']}`)"
+            )
     prod_brief = manifest.get("production_brief") or {}
     pb_status = (
         "present"
@@ -469,6 +661,7 @@ def build_workspace(
     *, edit_dir: Path, project_root: Path, clean_video: Path, edl: EDL, transcript: Transcript | None,
     request: str, refs: RefsInventory | None = None, brand_source=None, scoped_version: int | None = None,
     ref_origins: dict | None = None, documents: list[Path] | None = None,
+    audio_assets: list[Path] | None = None, sfx_dir: Path | None = None,
 ) -> dict:
     """Creates or refreshes the workspace and returns the manifest. Model-owned files (src/, brief.md,
     moments.json) are created once and never overwritten."""
@@ -546,6 +739,15 @@ def build_workspace(
     ref_entries = _stage_references(refs, ws, ref_origins)
     doc_entries = _stage_documents(documents, ws)
     brand_info = _stage_brand(brand_source, ws)
+    brand_folder = getattr(brand_source, "folder", None) if brand_source is not None else None
+    audio_entries = stage_audio_assets(
+        ws,
+        creative_dir=cdir,
+        sfx_dir=sfx_dir,
+        brand_folder=Path(brand_folder) if brand_folder else None,
+        user_audio_files=audio_assets,
+        project_root=project_root,
+    )
 
     (cdir / "request.txt").write_text(request, encoding="utf-8")
     clean_sha = file_sha(ws / "public" / "clean.mp4")
@@ -572,6 +774,7 @@ def build_workspace(
         },
         "documents": doc_entries,
         "brand": brand_info,
+        "audio": audio_entries,
         "request_sha": hashlib.sha256(request.encode("utf-8")).hexdigest()[:16],
     }
     manifest_path(edit_dir).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -580,6 +783,7 @@ def build_workspace(
 
 
 __all__ = [
+    "AUDIO_EXTS",
     "CREATIVE_DIRNAME",
     "REMOTION_CONTRACT_DIRNAME",
     "REMOTION_CONTRACT_FILES",
@@ -591,5 +795,6 @@ __all__ = [
     "file_sha256",
     "load_manifest",
     "manifest_path",
+    "stage_audio_assets",
     "workspace_dir",
 ]
