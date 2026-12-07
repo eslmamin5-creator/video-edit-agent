@@ -20,6 +20,7 @@ _DIACRITICS_RE = re.compile(r"[ً-ٰٟـ]")
 SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
 _AUDIO_TAG_RE = re.compile(r"<(?:Html5)?Audio\b")
 _VIDEO_TAG_RE = re.compile(r"<(?:Html5Video|OffthreadVideo|Video)\b(?P<attrs>.*?)/?>", re.DOTALL)
+_CORE_STATIC_FILES = {"clean.mp4", "meta.json", "transcript.json", "captions.json"}
 
 
 def _meta(workspace: Path) -> dict:
@@ -383,6 +384,67 @@ def _production_brief_findings(cdir: Path, ws: Path, meta: dict) -> list[Finding
     return findings
 
 
+def _asset_manifest_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
+    """Technical contract check for `asset_manifest.json` and `staticFile()` tracking."""
+    from video_edit_agent.creative_motion import asset_router
+
+    manifest_path = asset_router.asset_manifest_path(cdir)
+    pb_doc = _load_json_dict(cdir / "production_brief.json")
+
+    if not manifest_path.is_file():
+        beats = pb_doc.get("beats") if isinstance(pb_doc, dict) else None
+        has_declared_assets = isinstance(beats, list) and any(
+            isinstance(b, dict) and isinstance(b.get("assets"), list) and len(b["assets"]) > 0
+            for b in beats
+        )
+        if has_declared_assets:
+            return [Finding(
+                "warning",
+                "missing-asset-manifest",
+                "production_brief.json declares beat assets but edit/creative/asset_manifest.json is missing; "
+                "run `videoedit studio assets <video>` to route and track them.",
+            )]
+        return []
+
+    doc = asset_router.load_asset_manifest(cdir)
+    issues = asset_router.validate_asset_manifest(doc, workspace=ws, production_brief=pb_doc)
+    findings: list[Finding] = []
+    for issue in issues:
+        code = (
+            issue.code
+            if issue.code.startswith(("asset-", "required-asset-"))
+            else f"asset-manifest-{issue.code}"
+        )
+        findings.append(Finding(issue.level, code, asset_router.redact_secrets(issue.message)))
+
+    tracked: set[str] = set()
+    if isinstance(doc, dict) and isinstance(doc.get("assets"), list):
+        for entry in doc["assets"]:
+            if isinstance(entry, dict) and isinstance(entry.get("public_path"), str) and entry["public_path"].strip():
+                tracked.add(entry["public_path"].strip().replace("\\", "/").lstrip("./"))
+
+    for p in sources:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        rel = p.relative_to(ws).as_posix()
+        for m in _STATIC_FILE_RE.finditer(text):
+            ref = m.group("p")
+            if "${" in ref:
+                continue
+            norm_ref = ref.strip().replace("\\", "/").lstrip("./")
+            if norm_ref in _CORE_STATIC_FILES or norm_ref.startswith("refs/"):
+                continue
+            if norm_ref not in tracked:
+                findings.append(Finding(
+                    "warning",
+                    "untracked-static-asset",
+                    asset_router.redact_secrets(
+                        f"{rel}: staticFile('{ref}') is not tracked in edit/creative/asset_manifest.json"
+                    ),
+                ))
+
+    return findings
+
+
 def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     """Technical checks only: workspace shape, missing assets, timing bounds, on-screen Arabic that is neither
     spoken, requested nor listed in `approved_text.txt`. It reports; it never edits text and never scores looks."""
@@ -437,6 +499,7 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
                 ))
 
     out += _audio_findings(cdir, ws, sources)
+    out += _asset_manifest_findings(cdir, ws, sources)
 
     data = moments_mod.load(cdir)
     seen: set[str] = set()

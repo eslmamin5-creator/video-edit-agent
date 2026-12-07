@@ -29,6 +29,8 @@ from video_edit_agent.creative_motion import review as rv
 from video_edit_agent.creative_motion import workspace
 
 review_app = typer.Typer(help="Review state in chat: summary, captions, creative moments.")
+asset_app = typer.Typer(help="Human approval gate for cloud-generated creative assets.")
+review_app.add_typer(asset_app, name="asset")
 caption_app = typer.Typer(help="Caption review actions (display text only; the transcript is never edited).")
 caption_decision_app = typer.Typer(help="The persisted INCLUDE / EXCLUDE / ASK_USER caption decision.")
 moment_app = typer.Typer(help="Creative moment review actions.")
@@ -555,4 +557,115 @@ def caption_decision_recommend(
     _out(f"{r['decision']} ({r['strength']}): {r['reason']}")
 
 
-__all__ = ["caption_app", "caption_decision_app", "full_app", "moment_app", "review_app"]
+# ---- cloud asset generation approval gate --------------------------------------------------------------------
+
+
+def _redact(text: str) -> str:
+    from video_edit_agent.creative_motion import reference_analysis as ref_analysis_mod
+
+    return ref_analysis_mod.redact_secrets(text)
+
+
+@asset_app.command("status")
+def asset_status(video: Path = typer.Argument(..., exists=True)):
+    """Show tracked cloud asset generation approvals and asset_manifest.json statuses if present."""
+    from video_edit_agent.creative_motion import asset_router
+
+    _, cdir, _, _ = _ctx(video)
+    views = rv.asset_generation_views(cdir)
+    manifest_doc = asset_router.load_asset_manifest(cdir)
+    manifest_assets = manifest_doc.get("assets", []) if isinstance(manifest_doc, dict) else []
+
+    if not views and not manifest_assets:
+        _out("No asset manifest or asset generation approvals recorded yet.")
+        return
+
+    if manifest_assets:
+        _out(f"ASSET MANIFEST ({len(manifest_assets)}):")
+        for entry in manifest_assets:
+            if not isinstance(entry, dict):
+                continue
+            aid = entry.get("asset_id", "?")
+            tier = entry.get("selected_tier") or "none"
+            status_val = entry.get("status") or "?"
+            req = "required" if entry.get("required") else "optional"
+            line = f"  {aid}  [{req}]  tier={tier}  status={status_val}"
+            if entry.get("public_path"):
+                line += f"  public={entry['public_path']}"
+            if entry.get("fallback_reason"):
+                line += f"  reason={entry['fallback_reason']}"
+            _out(_redact(line))
+            if entry.get("fallback_plan"):
+                _out(_redact(f"    fallback: {entry['fallback_plan']}"))
+
+    if views:
+        _out(f"ASSET GENERATION APPROVALS ({len(views)}):")
+        for v in views:
+            line = f"  {v.asset_id}  {v.status}"
+            if v.prompt:
+                line += f'  prompt="{v.prompt}"'
+            _out(_redact(line))
+            if v.approval:
+                _out(_redact(
+                    f'    approved by the user: "{v.approval.get("quote", "")}" ({v.approval.get("at", "")})'
+                ))
+            elif v.feedback:
+                _out(_redact(
+                    f'    user feedback: "{v.feedback.get("quote", "")}" ({v.feedback.get("at", "")})'
+                ))
+
+
+@asset_app.command("present")
+def asset_present(
+    video: Path = typer.Argument(..., exists=True),
+    asset_id: str = typer.Argument(..., help="Asset ID from asset_manifest.json."),
+    prompt: str = typer.Option("", "--prompt", help="Proposed generation prompt shown to the user."),
+):
+    """Record that a cloud asset generation request was shown to the user. Then STOP and wait for their reply."""
+    _, cdir, _, _ = _ctx(video)
+    v = _guard(lambda: rv.present_asset_generation(cdir, asset_id, prompt=prompt))
+    _out(_redact(
+        f"Asset generation for {v.asset_id} presented for review ({v.status}). "
+        "Stop here: wait for the user's explicit answer before approving or generating."
+    ))
+    if v.prompt:
+        _out(_redact(f"  prompt: {v.prompt}"))
+
+
+@asset_app.command("approve")
+def asset_approve(
+    video: Path = typer.Argument(..., exists=True),
+    asset_id: str = typer.Argument(..., help="Asset ID from asset_manifest.json."),
+    user_quote: str | None = _QUOTE,
+    prompt: str | None = typer.Option(None, "--prompt", help="Optional confirmed generation prompt."),
+):
+    """Record the USER's explicit approval for cloud asset generation. Needs --user-quote and prior presentation."""
+    _, cdir, _, _ = _ctx(video)
+    v = _guard(lambda: rv.approve_asset_generation(cdir, asset_id, user_quote=user_quote, prompt=prompt))
+    _out(_redact(f"Asset generation for {v.asset_id} approved by the user ({v.status})."))
+
+
+@asset_app.command("reject")
+def asset_reject(
+    video: Path = typer.Argument(..., exists=True),
+    asset_id: str = typer.Argument(..., help="Asset ID from asset_manifest.json."),
+    user_quote: str | None = _QUOTE,
+):
+    """Reject cloud asset generation for this asset and clear any prior approval."""
+    _, cdir, _, _ = _ctx(video)
+    v = _guard(lambda: rv.reject_asset_generation(cdir, asset_id, user_quote=user_quote))
+    _out(_redact(f"Asset generation for {v.asset_id} rejected ({v.status})."))
+
+
+@asset_app.command("revoke")
+def asset_revoke(
+    video: Path = typer.Argument(..., exists=True),
+    asset_id: str = typer.Argument(..., help="Asset ID from asset_manifest.json."),
+):
+    """Withdraw a previously recorded asset generation approval and presentation receipt."""
+    _, cdir, _, _ = _ctx(video)
+    v = _guard(lambda: rv.revoke_asset_generation(cdir, asset_id))
+    _out(_redact(f"Asset generation for {v.asset_id} revoked ({v.status})."))
+
+
+__all__ = ["asset_app", "caption_app", "caption_decision_app", "full_app", "moment_app", "review_app"]

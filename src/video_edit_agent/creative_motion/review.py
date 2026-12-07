@@ -40,6 +40,11 @@ CAPTION_DECISION_FILE = "caption_decision.json"
 INCLUDE, EXCLUDE, ASK_USER = "INCLUDE", "EXCLUDE", "ASK_USER"
 CAPTION_DECISIONS = (INCLUDE, EXCLUDE, ASK_USER)
 
+ASSET_PENDING, ASSET_PRESENTED, ASSET_APPROVED, ASSET_REJECTED = (
+    "PENDING", "PRESENTED", "APPROVED", "REJECTED",
+)
+ASSET_STATUSES = (ASSET_PENDING, ASSET_PRESENTED, ASSET_APPROVED, ASSET_REJECTED)
+
 REVIEW_FILE = "review.json"
 CAPTION_BLOCKS_FILE = "caption_blocks.json"
 CAPTION_OVERRIDES_FILE = "caption_overrides.json"
@@ -101,6 +106,8 @@ def _state(creative_dir: Path) -> dict:
     s.setdefault("removed", [])
     s.setdefault("full", {"permission": None, "versions": [], "final": None})
     s.setdefault("captions", {"presented": None})
+    if not isinstance(s.get("asset_generations"), dict):
+        s["asset_generations"] = {}
     return s
 
 
@@ -925,9 +932,165 @@ def approve_full_review(
     return rec
 
 
+# ---- cloud asset generation approvals (separate from moments/captions/full) ----------------------------------
+
+
+@dataclass
+class AssetApprovalView:
+    asset_id: str
+    status: str
+    prompt: str
+    presented: dict | None = None
+    approval: dict | None = None
+    feedback: dict | None = None
+
+
+def _need_asset_id(asset_id: str) -> str:
+    aid = str(asset_id or "").strip()
+    if not aid:
+        raise ReviewError("An asset_id is required.")
+    return aid
+
+
+def _valid_asset_approval(rec: dict | None) -> dict | None:
+    if not isinstance(rec, dict) or rec.get("status") != ASSET_APPROVED:
+        return None
+    appr = rec.get("approval")
+    if not isinstance(appr, dict):
+        return None
+    if appr.get("actor") != "user":
+        return None
+    if not str(appr.get("quote") or "").strip():
+        return None
+    if not str(appr.get("presented_at") or "").strip():
+        return None
+    return dict(appr)
+
+
+def _asset_view(asset_id: str, rec: dict) -> AssetApprovalView:
+    raw_status = str(rec.get("status") or ASSET_PENDING)
+    valid_appr = _valid_asset_approval(rec)
+    pres = rec.get("presented") if isinstance(rec.get("presented"), dict) else None
+    fb = rec.get("feedback") if isinstance(rec.get("feedback"), dict) else None
+    if raw_status == ASSET_APPROVED and valid_appr is None:
+        status = ASSET_PRESENTED if pres and pres.get("at") else ASSET_PENDING
+    elif raw_status in ASSET_STATUSES:
+        status = raw_status
+    else:
+        status = ASSET_PENDING
+    return AssetApprovalView(
+        asset_id=asset_id,
+        status=status,
+        prompt=str(rec.get("prompt") or ""),
+        presented=dict(pres) if pres else None,
+        approval=valid_appr,
+        feedback=dict(fb) if fb else None,
+    )
+
+
+def present_asset_generation(creative_dir: Path, asset_id: str, *, prompt: str = "") -> AssetApprovalView:
+    """Records that a cloud asset generation request was presented to the user. Then stop and wait for their reply."""
+    aid = _need_asset_id(asset_id)
+    cdir = Path(creative_dir)
+    st = _state(cdir)
+    rec = st["asset_generations"].setdefault(
+        aid, {"status": ASSET_PENDING, "prompt": "", "presented": None, "approval": None, "feedback": None},
+    )
+    clean_prompt = str(prompt or "").strip()
+    rec["presented"] = {"at": _now(), "prompt": clean_prompt}
+    if clean_prompt:
+        rec["prompt"] = clean_prompt
+    rec["status"] = ASSET_PRESENTED
+    rec["approval"] = None
+    _save(cdir, st)
+    return _asset_view(aid, rec)
+
+
+def approve_asset_generation(
+    creative_dir: Path, asset_id: str, *, user_quote: str | None = None, prompt: str | None = None,
+) -> AssetApprovalView:
+    """Records the USER's explicit approval to generate one cloud asset. Refused without --user-quote or a prior
+    presentation receipt. Completely separate from moment, treatment, or caption approvals."""
+    aid = _need_asset_id(asset_id)
+    quote = _need_quote(user_quote, f"Approving asset generation for {aid}")
+    cdir = Path(creative_dir)
+    st = _state(cdir)
+    rec = st["asset_generations"].get(aid)
+    pres = rec.get("presented") if isinstance(rec, dict) else None
+    if not isinstance(pres, dict) or not str(pres.get("at") or "").strip():
+        raise ReviewError(
+            f"Asset generation for {aid} was not presented to the user yet: present it first "
+            f"(`videoedit review asset present <video> {aid}`), stop, and wait for the user's answer."
+        )
+    if prompt is not None and str(prompt).strip():
+        rec["prompt"] = str(prompt).strip()
+    rec["status"] = ASSET_APPROVED
+    rec["approval"] = {"actor": "user", "quote": quote, "at": _now(), "presented_at": pres.get("at")}
+    _save(cdir, st)
+    return _asset_view(aid, rec)
+
+
+def reject_asset_generation(
+    creative_dir: Path, asset_id: str, *, user_quote: str | None = None,
+) -> AssetApprovalView:
+    """Rejects cloud generation for this asset and clears any prior approval."""
+    aid = _need_asset_id(asset_id)
+    cdir = Path(creative_dir)
+    st = _state(cdir)
+    rec = st["asset_generations"].setdefault(
+        aid, {"status": ASSET_PENDING, "prompt": "", "presented": None, "approval": None, "feedback": None},
+    )
+    rec["status"] = ASSET_REJECTED
+    rec["approval"] = None
+    if (user_quote or "").strip():
+        rec["feedback"] = {"actor": "user", "quote": user_quote.strip(), "at": _now()}
+    _save(cdir, st)
+    return _asset_view(aid, rec)
+
+
+def revoke_asset_generation(creative_dir: Path, asset_id: str) -> AssetApprovalView:
+    """Resets an asset generation approval back to PENDING and clears both approval and presentation receipts."""
+    aid = _need_asset_id(asset_id)
+    cdir = Path(creative_dir)
+    st = _state(cdir)
+    rec = st["asset_generations"].setdefault(
+        aid, {"status": ASSET_PENDING, "prompt": "", "presented": None, "approval": None, "feedback": None},
+    )
+    rec["status"] = ASSET_PENDING
+    rec["approval"] = None
+    rec["presented"] = None
+    _save(cdir, st)
+    return _asset_view(aid, rec)
+
+
+def asset_generation_approval(creative_dir: Path, asset_id: str) -> dict | None:
+    """Fail-closed reader for cloud asset generation approval provenance. Returns the approval dict ONLY when
+    status is APPROVED with actor == 'user', a non-empty quote, and a presentation timestamp; otherwise None."""
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return None
+    rec = (_state(Path(creative_dir)).get("asset_generations") or {}).get(aid)
+    return _valid_asset_approval(rec)
+
+
+def asset_generation_views(creative_dir: Path) -> list[AssetApprovalView]:
+    """Sorted views for all tracked cloud asset generation approvals."""
+    assets = _state(Path(creative_dir)).get("asset_generations") or {}
+    return [
+        _asset_view(str(aid), rec)
+        for aid, rec in sorted(assets.items())
+        if isinstance(rec, dict)
+    ]
+
+
 __all__ = [
     "APPROVED",
     "ASK_USER",
+    "ASSET_APPROVED",
+    "ASSET_PENDING",
+    "ASSET_PRESENTED",
+    "ASSET_REJECTED",
+    "ASSET_STATUSES",
     "CAPTION_DECISIONS",
     "EXCLUDE",
     "INCLUDE",
@@ -939,11 +1102,15 @@ __all__ = [
     "REJECTED",
     "STATUSES",
     "USER_APPROVED",
+    "AssetApprovalView",
     "CaptionView",
     "MomentView",
     "ReviewError",
     "Summary",
+    "approve_asset_generation",
     "approve_full_review",
+    "asset_generation_approval",
+    "asset_generation_views",
     "assets_hash",
     "build_caption_blocks",
     "caption_action",
@@ -960,13 +1127,16 @@ __all__ = [
     "next_full_version",
     "parse_time",
     "pick_review_times",
+    "present_asset_generation",
     "present_full_review",
     "recommend_caption_decision",
     "record_full_review",
+    "reject_asset_generation",
     "require_full_review_permission",
     "resolve_caption",
     "resolve_moment",
     "review_frames",
+    "revoke_asset_generation",
     "revoke_full_review",
     "set_caption_decision",
     "summary",

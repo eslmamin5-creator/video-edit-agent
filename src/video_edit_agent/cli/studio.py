@@ -779,6 +779,145 @@ def check_brief_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("assets")
+def assets_cmd(
+    video: Path = typer.Argument(..., exists=True),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Validate existing edit/creative/asset_manifest.json without modifying it.",
+    ),
+    no_gemini: bool = typer.Option(
+        False,
+        "--no-gemini",
+        help="Disable Gemini image generation tier.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Route assets without materializing frames/mattes/generated images.",
+    ),
+    user_assets: Path | None = typer.Option(
+        None,
+        "--user-assets",
+        exists=True,
+        help="Optional extra folder of user-supplied assets.",
+    ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Re-route and overwrite existing asset_manifest.json entries.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit pure machine-readable JSON.",
+    ),
+):
+    """Route beat assets along the 7-tier priority ladder and persist/validate edit/creative/asset_manifest.json."""
+    from video_edit_agent.creative_motion import asset_router
+
+    edit_dir, _ = _need_workspace(video)
+    cdir = workspace.creative_dir(edit_dir)
+    ws = workspace.workspace_dir(edit_dir)
+    manifest_path = asset_router.asset_manifest_path(cdir)
+    pb_doc = _load_json_dict(cdir / "production_brief.json")
+
+    if check:
+        if not manifest_path.is_file():
+            issues = [
+                asset_router.ValidationIssue(
+                    "error",
+                    "missing-file",
+                    "edit/creative/asset_manifest.json is missing; run `videoedit studio assets <video>` first.",
+                )
+            ]
+        else:
+            doc = asset_router.load_asset_manifest(cdir)
+            issues = asset_router.validate_asset_manifest(
+                doc,
+                workspace=ws,
+                production_brief=pb_doc,
+            )
+        has_errors = any(i.level == "error" for i in issues)
+        issues_dicts = [
+            {"level": i.level, "code": i.code, "message": asset_router.redact_secrets(i.message)}
+            for i in issues
+        ]
+        if json_output:
+            payload = {
+                "ok": not has_errors,
+                "present": manifest_path.is_file(),
+                "issues": issues_dicts,
+            }
+            typer.echo(asset_router.redact_secrets(json.dumps(payload, ensure_ascii=False, indent=2)))
+        else:
+            if not issues_dicts:
+                console.print("Asset manifest is valid.", markup=False)
+            else:
+                for item in issues_dicts:
+                    style = "red" if item["level"] == "error" else "yellow"
+                    console.print(
+                        asset_router.redact_secrets(f"{item['level']} {item['code']}: {item['message']}"),
+                        style=style,
+                        markup=False,
+                    )
+        if has_errors:
+            raise typer.Exit(code=1)
+        return
+
+    cache_dir = ProjectPaths.for_source(Path(video)).cache_dir if Path(video).is_file() else edit_dir / "cache"
+    try:
+        doc = asset_router.route_assets(
+            cdir,
+            user_assets_dir=user_assets,
+            cache_dir=cache_dir,
+            allow_gemini=not no_gemini,
+            materialize=not dry_run,
+            overwrite=overwrite,
+        )
+    except (FileNotFoundError, TypeError, ValueError, runtime_mod.StudioUnavailable) as exc:
+        msg = asset_router.redact_secrets(str(exc))
+        if json_output:
+            typer.echo(asset_router.redact_secrets(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2)))
+        else:
+            console.print(msg, style="red", markup=False)
+        raise typer.Exit(code=1) from exc
+
+    entries = doc.get("assets") or []
+    if json_output:
+        payload = {
+            "ok": True,
+            "manifest_path": str(manifest_path),
+            "asset_count": len(entries),
+            "dry_run": dry_run,
+            "allow_gemini": not no_gemini,
+            "manifest": doc,
+        }
+        typer.echo(asset_router.redact_secrets(json.dumps(payload, ensure_ascii=False, indent=2)))
+        return
+
+    if not entries:
+        console.print("No assets declared in production_brief.json.", markup=False)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        aid = entry.get("asset_id", "?")
+        req = "required" if entry.get("required") else "optional"
+        tier = entry.get("selected_tier") or "none"
+        provider = entry.get("provider") or "none"
+        status_val = entry.get("status", "?")
+        line = f"{aid} ({req}): tier={tier} provider={provider} status={status_val}"
+        if entry.get("public_path"):
+            line += f" public={entry['public_path']}"
+        if entry.get("fallback_reason"):
+            line += f" fallback_reason={entry['fallback_reason']}"
+        console.print(asset_router.redact_secrets(line), markup=False)
+        if entry.get("fallback_plan"):
+            console.print(asset_router.redact_secrets(f"  fallback_plan: {entry['fallback_plan']}"), markup=False)
+    console.print(asset_router.redact_secrets(f"Saved manifest: {manifest_path}"), markup=False)
+
+
 @app.command("lint")
 def lint(video: Path = typer.Argument(..., exists=True)):
     """Technical checks only: workspace shape, missing assets, moment timing, unspoken on-screen Arabic."""
