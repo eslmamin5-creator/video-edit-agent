@@ -43,6 +43,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from video_edit_agent.core import config as config_mod
+from video_edit_agent.core.env_file import resolve_secret
 from video_edit_agent.creative_motion import frames as frames_mod
 from video_edit_agent.creative_motion import production_brief as pb_mod
 from video_edit_agent.creative_motion import review as review_mod
@@ -263,6 +264,16 @@ _RICH_VISUAL_PHRASES = (
     "broll",
     "environment",
     "backdrop",
+    "background",
+    "custom background",
+    "visual backdrop",
+    "artistic",
+    "editorial",
+    "key scene",
+    "key moment",
+    "scene visual",
+    "visual scene",
+    "custom visual",
     "texture",
     "character",
     "hand-drawn",
@@ -273,6 +284,10 @@ _RICH_VISUAL_PHRASES = (
     "فوتوغرافي",
     "رسمة",
     "منتج",
+    "خلفية",
+    "مشهد فني",
+    "مشهد بصري",
+    "عمل فني",
 )
 
 
@@ -844,6 +859,32 @@ def _make_entry(
 
 
 # --- single-asset 7-tier router -------------------------------------------------------------
+
+
+def ai_enrichment_status(
+    creative_dir: Path | None = None,
+    *,
+    allow_gemini: bool = True,
+) -> dict[str, Any]:
+    """Report whether Gemini AI visual enrichment is available (from env or project `.env`).
+
+    Never returns or logs any secret value. Always confirms that generation stays behind
+    the explicit human approval gate and retains a clean local fallback when unavailable.
+    """
+    key_in_env_or_cwd = bool(config_mod.get_gemini_key())
+    key_in_project = False
+    if not key_in_env_or_cwd and creative_dir is not None:
+        key_in_project = bool(resolve_secret("GEMINI_API_KEY", start=Path(creative_dir)))
+    key_present = key_in_env_or_cwd or key_in_project
+    available = bool(allow_gemini and gemini_client.is_available())
+    return {
+        "enabled": available,
+        "provider": "gemini" if available else None,
+        "key_present": key_present,
+        "requires_user_approval": True,
+        "prefer_for_key_scenes": available,
+        "fallback_mode": "local_clean",
+    }
 
 
 def _route_single_asset(
@@ -2187,6 +2228,7 @@ __all__ = [
     "TIER_USER_ASSET",
     "VALID_STATUSES",
     "ValidationIssue",
+    "ai_enrichment_status",
     "asset_manifest_path",
     "load_asset_manifest",
     "make_asset_id",

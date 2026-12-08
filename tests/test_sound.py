@@ -158,12 +158,20 @@ def test_an_unreadable_registry_file_is_an_empty_registry(tmp_path):
     assert load_registry(tmp_path / "nowhere").empty
 
 
-def test_the_shipped_sfx_pack_is_empty_and_never_a_dependency():
+def test_the_shipped_sfx_pack_is_cc0_licensed_and_never_a_dependency():
     reg = load_registry(default_sfx_dir())
-    assert reg.empty, "no production SFX exists; the registry ships empty"
-    assert not [p for p in default_sfx_dir().iterdir() if p.suffix.lower() in {".wav", ".mp3", ".ogg", ".flac", ".m4a"}]
-    out = plan_sound([_ev("a", EventType.KEY_REVEAL, 4.0, importance=1.0)], get_profile("dynamic"), reg)
-    assert out[0].status == planner.STATUS_UNAVAILABLE
+    assert len(reg.assets) == 5, "the shipped default pack provides 5 CC0-1.0 WAV cues"
+    wavs = sorted(p.name for p in default_sfx_dir().iterdir() if p.suffix.lower() == ".wav")
+    assert len(wavs) == 5
+    for asset in reg.assets:
+        assert asset.license == "CC0-1.0"
+        assert reg.is_available(asset.id)
+    # Still never a dependency: a silent profile schedules nothing even with the default pack present
+    out_none = plan_sound([_ev("a", EventType.KEY_REVEAL, 4.0, importance=1.0)], get_profile("none"), reg)
+    assert out_none[0].status == planner.STATUS_NONE
+    # And an empty registry still falls back cleanly without error
+    out_empty = plan_sound([_ev("a", EventType.KEY_REVEAL, 4.0, importance=1.0)], get_profile("dynamic"), SfxRegistry())
+    assert out_empty[0].status == planner.STATUS_UNAVAILABLE
 
 
 # 13. SFX aligns to the visual event's timing -------------------------------------------------------------

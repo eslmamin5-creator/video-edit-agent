@@ -82,8 +82,11 @@ def _make_tone_video(path: Path, *, amplitude: float | None, duration: float = 1
 @requires_ffmpeg
 def test_default_empty_registry_stages_no_audio_and_succeeds(tmp_path, sample_video, monkeypatch):
     monkeypatch.delenv(SFX_DIR_ENV, raising=False)
+    monkeypatch.delenv(workspace.USER_SFX_DIR_ENV, raising=False)
     root = tmp_path / "proj"
     root.mkdir()
+    empty_sfx = tmp_path / "empty_sfx"
+    empty_sfx.mkdir()
     edit_dir = tmp_path / "edit"
     edit_dir.mkdir()
     transcript = make_transcript([("أهلا بيكم", 0.0, 1.5)])
@@ -95,6 +98,7 @@ def test_default_empty_registry_stages_no_audio_and_succeeds(tmp_path, sample_vi
         edl=_edl(sample_video, 2.0),
         transcript=transcript,
         request="keep audio clean",
+        sfx_dir=empty_sfx,
     )
 
     ws = workspace.workspace_dir(edit_dir)

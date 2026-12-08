@@ -1,6 +1,7 @@
 """The thin creative tools: render, matte, lint. Each does one mechanical thing and judges nothing visual."""
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -119,9 +120,11 @@ class MatteResult:
     public_name: str  # what to pass to staticFile()
     sample_fps: float = 6.0
     qa_sheet_path: Path | None = None
+    meta_path: Path | None = None
 
 
 MATTE_DEFAULT_WIDTH = 1080
+MATTE_MAX_DURATION_SEC = 10.0
 
 
 def _matte_size(canvas_w: int, canvas_h: int, width: int | None) -> tuple[int, int]:
@@ -189,6 +192,7 @@ def make_matte(
     sample_fps: float | None = None,
     generate_qa: bool = True,
     qa_dir: Path | None = None,
+    allow_long_matte: bool = False,
 ) -> MatteResult:
     """Subject cutout (alpha WebM) of the clean video between start..end, staged under public/matte/.
     It is a primitive: where the cutout goes in the layer stack is the model's decision in TSX.
@@ -196,25 +200,38 @@ def make_matte(
     `width` is the cutout's pixel width (height follows the canvas aspect). Edge refinement costs
     roughly with pixel count, so the default is a practical creative size; Remotion scales the layer
     to the canvas. Pass `None` for full canvas resolution. `sample_fps` overrides the mask sampling
-    rate (default 6.0 fps; raise for fast motion). An identical request is reused, not redone."""
+    rate (defaults to matching `source_fps` from `public/meta.json` to prevent ghosting). Clips
+    longer than `MATTE_MAX_DURATION_SEC` (10.0s) are rejected unless `allow_long_matte=True`.
+    Writes a sidecar `<name>.meta.json` beside every `.webm` with `start_sec`, `end_sec`, and
+    `source_fps`. An identical request is reused, not redone."""
     from video_edit_agent.core.media import run
     from video_edit_agent.subject import detect
     from video_edit_agent.subject.compositor import render_subject_cutout
     from video_edit_agent.subject.segment import resolve_sample_fps
 
-    eff_fps = resolve_sample_fps(sample_fps)
+    if end <= start:
+        raise ValueError("matte range is empty")
+    duration = float(end) - float(start)
+    if duration > MATTE_MAX_DURATION_SEC + 1e-9 and not allow_long_matte:
+        raise ValueError(
+            f"Matte clip duration ({duration:.2f}s) exceeds the {MATTE_MAX_DURATION_SEC:.1f}s limit; "
+            "split into shorter behind-subject windows or pass --allow-long-matte to override."
+        )
+    if sample_fps is not None:
+        resolve_sample_fps(sample_fps)
     if not detect.is_available():
         raise StudioUnavailable(
             "Subject isolation is not available (needs the 'subject' extra: mediapipe + opencv). "
             "Text behind the speaker cannot be done truthfully without it."
         )
-    if end <= start:
-        raise ValueError("matte range is empty")
     meta = _meta(workspace)
+    source_fps = float(meta["fps"])
+    eff_fps = resolve_sample_fps(source_fps if sample_fps is None else sample_fps)
     size = _matte_size(int(meta["width"]), int(meta["height"]), width)
     safe = _safe_matte_name(name)
     out = Path(workspace) / "public" / "matte" / f"{safe}.webm"
     out.parent.mkdir(parents=True, exist_ok=True)
+    meta_out = out.with_suffix(".meta.json")
     stamp = out.with_suffix(".webm.key")
     qa_root = Path(qa_dir) if qa_dir is not None else (Path(workspace).parent / "qa")
     qa_out = qa_root / f"matte_{safe}_edges.jpg"
@@ -223,10 +240,26 @@ def make_matte(
         st = cv.stat()
         key = (
             f"{cv.name}|{st.st_size}|{int(st.st_mtime)}|{start:.3f}|{end:.3f}|"
-            f"{size[0]}x{size[1]}|{float(meta['fps']):.4f}|{eff_fps:.2f}"
+            f"{size[0]}x{size[1]}|{source_fps:.4f}|{eff_fps:.2f}"
         )
     except OSError:
         key = ""
+
+    def _write_matte_meta() -> Path:
+        payload = {
+            "start_sec": round(float(start), 4),
+            "end_sec": round(float(end), 4),
+            "duration_sec": round(duration, 4),
+            "source_fps": source_fps,
+            "sample_fps": eff_fps,
+            "start_frame": round(float(start) * source_fps),
+            "end_frame": round(float(end) * source_fps),
+            "width": size[0],
+            "height": size[1],
+            "public_name": f"matte/{out.name}",
+        }
+        meta_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return meta_out
 
     def _maybe_qa(*, cache_hit: bool) -> Path | None:
         if not generate_qa:
@@ -245,19 +278,32 @@ def make_matte(
             return None
 
     if key and out.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == key:
+        _write_matte_meta()
+        print(
+            f"[matte] Reusing cached '{safe}' ({start:.2f}s..{end:.2f}s @ {eff_fps:.2f} fps)",
+            flush=True,
+        )
         return MatteResult(
             path=out,
             public_name=f"matte/{out.name}",
             sample_fps=eff_fps,
             qa_sheet_path=_maybe_qa(cache_hit=True),
+            meta_path=meta_out,
         )  # same window, size, and sample_fps: reuse
+
+    print(
+        f"[matte] Generating '{safe}' ({start:.2f}s..{end:.2f}s, {duration:.2f}s @ {eff_fps:.2f} fps, "
+        f"{size[0]}x{size[1]})...",
+        flush=True,
+    )
     cut = render_subject_cutout(
         Path(clean_video), start, end, Path(cache_dir),
-        sample_fps=eff_fps, output_fps=float(meta["fps"]),
+        sample_fps=eff_fps, output_fps=source_fps,
         output_size=size, refine=True,
     )
     if cut is None:
         raise StudioUnavailable("No usable subject mask was found in that range.")
+    print(f"[matte] Encoding alpha WebM '{out.name}'...", flush=True)
     proc = run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(cut), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
          "-b:v", "0", "-crf", "30", str(out)],
@@ -267,11 +313,14 @@ def make_matte(
         raise StudioUnavailable(f"Could not encode the alpha cutout as WebM: {proc.stderr[-400:]}")
     if key:
         stamp.write_text(key, encoding="utf-8")
+    _write_matte_meta()
+    print(f"[matte] Ready: public/matte/{out.name} (+ {meta_out.name})", flush=True)
     return MatteResult(
         path=out,
         public_name=f"matte/{out.name}",
         sample_fps=eff_fps,
         qa_sheet_path=_maybe_qa(cache_hit=False),
+        meta_path=meta_out,
     )
 
 
@@ -461,6 +510,410 @@ def _audio_findings(cdir: Path, ws: Path, sources: list[Path]) -> list[Finding]:
         "no <Audio>): the render would be silent. Add <Audio src={staticFile('clean.mp4')} />, or declare the video "
         "silent with `videoedit studio silent <video>`.",
     ))
+    return findings
+
+
+_JS_CONST_NUM_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*([^;\n]+);?")
+_EXPORT_COMP_RE = re.compile(
+    r"\b(?:export\s+)?(?:const|function)\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+_JSX_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_]*)\b")
+_MATTE_WEBM_RE = re.compile(r"^matte/[^/]+\.webm$", re.IGNORECASE)
+
+
+def _strip_js_comments(text: str) -> str:
+    """Remove `//` and `/* ... */` comments outside string literals."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _eval_frame_expr(expr: str, env: dict[str, float]) -> int | None:
+    """Safely evaluate a simple numeric Remotion frame expression (never calls `eval`)."""
+    cleaned = expr.strip()
+    if not cleaned:
+        return None
+    cleaned = re.sub(r"\bMath\.(round|floor|ceil)\s*\(", r"\1(", cleaned)
+    cleaned = re.sub(r"\bmeta\.fps\b", "fps", cleaned)
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+    except SyntaxError:
+        return None
+
+    def _visit(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _visit(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id in env:
+                return float(env[node.id])
+            raise ValueError(node.id)
+        if isinstance(node, ast.UnaryOp):
+            val = _visit(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return +val
+            if isinstance(node.op, ast.USub):
+                return -val
+            raise ValueError("unary")
+        if isinstance(node, ast.BinOp):
+            left = _visit(node.left)
+            right = _visit(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                if right == 0:
+                    raise ValueError("div0")
+                return left / right
+            raise ValueError("binop")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1:
+            arg = _visit(node.args[0])
+            if node.func.id == "round":
+                return float(round(arg))
+            if node.func.id == "floor":
+                return float(math.floor(arg))
+            if node.func.id == "ceil":
+                return float(math.ceil(arg))
+        raise ValueError("unsupported")
+
+    try:
+        res = _visit(tree)
+    except ValueError:
+        return None
+    if not math.isfinite(res):
+        return None
+    return round(res)
+
+
+def _extract_jsx_prop_expr(attrs: str, prop_name: str) -> str | None:
+    """Extract the value expression for `propName={...}` or `propName="..."` from JSX tag attributes."""
+    m = re.search(rf"\b{re.escape(prop_name)}\s*=\s*", attrs)
+    if m is None:
+        return None
+    i = m.end()
+    n = len(attrs)
+    if i >= n:
+        return None
+    if attrs[i] == "{":
+        depth = 0
+        start = i + 1
+        quote: str | None = None
+        escaped = False
+        while i < n:
+            ch = attrs[i]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return attrs[start:i].strip()
+            i += 1
+        return None
+    if attrs[i] in ("'", '"'):
+        q = attrs[i]
+        end = attrs.find(q, i + 1)
+        return attrs[i + 1 : end].strip() if end != -1 else None
+    return None
+
+
+def _scan_jsx_tags(text: str) -> list[tuple[int, bool, str, str, bool]]:
+    """Return `(pos, is_closing, tag_name, attrs, self_closing)` for JSX tags in `text`."""
+    tags: list[tuple[int, bool, str, str, bool]] = []
+    n = len(text)
+    for m in _JSX_TAG_RE.finditer(text):
+        is_closing = bool(m.group(1))
+        name = m.group(2)
+        i = m.end()
+        brace_depth = 0
+        quote: str | None = None
+        escaped = False
+        while i < n:
+            ch = text[i]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+            elif ch == ">" and brace_depth == 0:
+                raw_attrs = text[m.end() : i]
+                self_closing = raw_attrs.rstrip().endswith("/")
+                if self_closing:
+                    raw_attrs = raw_attrs.rstrip()[:-1]
+                tags.append((m.start(), is_closing, name, raw_attrs, self_closing))
+                break
+            i += 1
+    return tags
+
+
+def _collect_numeric_env(text: str, fps: float) -> dict[str, float]:
+    env: dict[str, float] = {"fps": fps, "FPS": fps}
+    for _ in range(2):
+        for m in _JS_CONST_NUM_RE.finditer(text):
+            name, expr = m.group(1), m.group(2).strip()
+            if name in env or len(expr) > 80:
+                continue
+            val = _eval_frame_expr(expr, env)
+            if val is not None:
+                env[name] = float(val)
+    return env
+
+
+@dataclass
+class _MattePlacement:
+    rel: str
+    ref: str
+    seq_from: int | None
+    seq_dur: int | None
+    has_seq: bool
+    start_from: int | None
+    end_at: int | None
+    component: str | None
+    active_start: int | None = None
+    active_end: int | None = None
+
+
+def _enclosing_component(comp_positions: list[tuple[int, str]], pos: int) -> str | None:
+    owner: str | None = None
+    for cpos, cname in comp_positions:
+        if cpos <= pos:
+            owner = cname
+        else:
+            break
+    return owner
+
+
+def _current_seq(seq_stack: list[tuple[int | None, int | None]]) -> tuple[int | None, int | None, bool]:
+    if not seq_stack:
+        return 0, None, False
+    total_from: int | None = 0
+    eff_end: int | None = None
+    cur_base: int | None = 0
+    for sf, sd in seq_stack:
+        if sf is None or cur_base is None:
+            total_from = None
+            cur_base = None
+        else:
+            cur_base += sf
+            total_from = cur_base
+        if sd is not None and cur_base is not None:
+            cand_end = cur_base + sd
+            eff_end = cand_end if eff_end is None else min(eff_end, cand_end)
+    eff_dur = (
+        max(0, eff_end - total_from)
+        if (eff_end is not None and total_from is not None)
+        else None
+    )
+    return total_from, eff_dur, True
+
+
+def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Finding]:
+    """Detect `MATTE_SYNC_MISMATCH`: matte `<OffthreadVideo>`/`<Video>` start offset mismatch or overlapping mattes."""
+    findings: list[Finding] = []
+    ws_fps = float(meta.get("fps") or 30.0)
+    placements: list[_MattePlacement] = []
+    # Map component name -> list of `(seq_from, seq_dur)` when mounted inside a `<Sequence>` in another file
+    component_mounts: dict[str, list[tuple[int | None, int | None]]] = {}
+
+    for p in sources:
+        raw_text = p.read_text(encoding="utf-8", errors="replace")
+        text = _strip_js_comments(raw_text)
+        rel = p.relative_to(ws).as_posix()
+        env = _collect_numeric_env(text, ws_fps)
+        comp_positions = [(m.start(), m.group(1)) for m in _EXPORT_COMP_RE.finditer(text)]
+        seq_stack: list[tuple[int | None, int | None]] = []
+
+        for pos, is_closing, tag, attrs, self_closing in _scan_jsx_tags(text):
+            if tag == "Sequence":
+                if is_closing:
+                    if seq_stack:
+                        seq_stack.pop()
+                elif not self_closing:
+                    from_expr = _extract_jsx_prop_expr(attrs, "from")
+                    dur_expr = _extract_jsx_prop_expr(attrs, "durationInFrames")
+                    sf_val = 0 if from_expr is None else _eval_frame_expr(from_expr, env)
+                    sd_val = None if dur_expr is None else _eval_frame_expr(dur_expr, env)
+                    seq_stack.append((sf_val, sd_val))
+                continue
+
+            if is_closing:
+                continue
+
+            if tag in ("OffthreadVideo", "Video", "Html5Video"):
+                sf_match = _STATIC_FILE_RE.search(attrs)
+                if sf_match is None:
+                    continue
+                ref = sf_match.group("p").strip().replace("\\", "/").lstrip("./")
+                if not _MATTE_WEBM_RE.match(ref):
+                    continue
+                start_from_expr = _extract_jsx_prop_expr(attrs, "startFrom")
+                end_at_expr = _extract_jsx_prop_expr(attrs, "endAt")
+                start_from_val = 0 if start_from_expr is None else _eval_frame_expr(start_from_expr, env)
+                end_at_val = None if end_at_expr is None else _eval_frame_expr(end_at_expr, env)
+                seq_from, seq_dur, has_seq = _current_seq(seq_stack)
+                placements.append(
+                    _MattePlacement(
+                        rel=rel,
+                        ref=ref,
+                        seq_from=seq_from,
+                        seq_dur=seq_dur,
+                        has_seq=has_seq,
+                        start_from=start_from_val,
+                        end_at=end_at_val,
+                        component=_enclosing_component(comp_positions, pos),
+                    )
+                )
+            elif tag[0].isupper() and seq_stack:
+                seq_from, seq_dur, _ = _current_seq(seq_stack)
+                component_mounts.setdefault(tag, []).append((seq_from, seq_dur))
+
+    # Expand placements in modular moment components mounted inside a parent <Sequence>
+    resolved_placements: list[_MattePlacement] = []
+    for pl in placements:
+        if not pl.has_seq and pl.component and pl.component in component_mounts:
+            for parent_from, parent_dur in component_mounts[pl.component]:
+                resolved_placements.append(
+                    _MattePlacement(
+                        rel=pl.rel,
+                        ref=pl.ref,
+                        seq_from=parent_from,
+                        seq_dur=parent_dur,
+                        has_seq=True,
+                        start_from=pl.start_from,
+                        end_at=pl.end_at,
+                        component=pl.component,
+                    )
+                )
+        else:
+            resolved_placements.append(pl)
+
+    # Validate each placement against its sidecar .meta.json
+    for pl in resolved_placements:
+        matte_file = ws / "public" / pl.ref
+        meta_file = matte_file.with_suffix(".meta.json")
+        mmeta = _load_json_dict(meta_file)
+        if mmeta is None:
+            continue
+        try:
+            start_sec = float(mmeta["start_sec"])
+            end_sec = float(mmeta["end_sec"])
+            source_fps = float(mmeta["source_fps"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        if abs(source_fps - ws_fps) > 0.05:
+            findings.append(
+                Finding(
+                    "error",
+                    "MATTE_SYNC_MISMATCH",
+                    f"{pl.rel}: matte '{pl.ref}' was generated at source_fps={source_fps} "
+                    f"but workspace meta.json fps={ws_fps}; regenerate the matte to avoid ghosting.",
+                )
+            )
+
+        expected_start_frame = round(start_sec * source_fps)
+        clip_frames = max(1, round((end_sec - start_sec) * source_fps))
+
+        if pl.seq_from is not None and pl.start_from is not None:
+            effective_origin = pl.seq_from - pl.start_from
+            if pl.start_from < 0 or abs(effective_origin - expected_start_frame) > 1:
+                findings.append(
+                    Finding(
+                        "error",
+                        "MATTE_SYNC_MISMATCH",
+                        f"{pl.rel}: matte '{pl.ref}' covers {start_sec:.2f}s..{end_sec:.2f}s "
+                        f"(expected start frame {expected_start_frame} at {source_fps:g}fps), "
+                        f"but placement has Sequence from={pl.seq_from} and startFrom={pl.start_from} "
+                        f"(aligned origin frame {effective_origin}); fix <Sequence from> / startFrom to prevent ghosting.",
+                    )
+                )
+            active_start = pl.seq_from
+            remaining = max(1, clip_frames - max(0, pl.start_from))
+            if pl.end_at is not None and pl.end_at > pl.start_from:
+                remaining = min(remaining, pl.end_at - pl.start_from)
+            active_end = active_start + remaining
+            if pl.seq_dur is not None:
+                active_end = min(active_end, active_start + max(0, pl.seq_dur))
+            if active_end > active_start:
+                pl.active_start = active_start
+                pl.active_end = active_end
+
+    # Detect overlapping matte placements on the timeline
+    timed = [p for p in resolved_placements if p.active_start is not None and p.active_end is not None]
+    for i in range(len(timed)):
+        for j in range(i + 1, len(timed)):
+            a, b = timed[i], timed[j]
+            assert a.active_start is not None and a.active_end is not None
+            assert b.active_start is not None and b.active_end is not None
+            if max(a.active_start, b.active_start) < min(a.active_end, b.active_end):
+                findings.append(
+                    Finding(
+                        "error",
+                        "MATTE_SYNC_MISMATCH",
+                        f"overlapping matte clips: '{a.ref}' ({a.rel}, frames {a.active_start}..{a.active_end}) "
+                        f"overlaps temporally with '{b.ref}' ({b.rel}, frames {b.active_start}..{b.active_end}); "
+                        "simultaneous mattes cause double-alpha ghosting.",
+                    )
+                )
+
     return findings
 
 
@@ -798,6 +1251,7 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
                 ))
 
     out += _audio_findings(cdir, ws, sources)
+    out += _matte_sync_findings(ws, meta, sources)
     out += _asset_manifest_findings(cdir, ws, sources)
     out += _execution_contract_findings(cdir, ws, sources)
 
@@ -821,4 +1275,29 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     return out
 
 
-__all__ = ["Finding", "MatteResult", "extract_matte_qa_sheet", "frame_range", "lint", "make_matte", "render"]
+from video_edit_agent.creative_motion.workspace import (
+    GOOGLE_FONTS_OFL_CATALOG,
+    PREFERRED_USER_SFX_KEYWORDS,
+    USER_FONTS_DIR_ENV,
+    USER_SFX_DIR_ENV,
+    stage_audio_assets,
+    stage_fonts,
+)
+
+__all__ = [
+    "GOOGLE_FONTS_OFL_CATALOG",
+    "MATTE_DEFAULT_WIDTH",
+    "MATTE_MAX_DURATION_SEC",
+    "PREFERRED_USER_SFX_KEYWORDS",
+    "USER_FONTS_DIR_ENV",
+    "USER_SFX_DIR_ENV",
+    "Finding",
+    "MatteResult",
+    "extract_matte_qa_sheet",
+    "frame_range",
+    "lint",
+    "make_matte",
+    "render",
+    "stage_audio_assets",
+    "stage_fonts",
+]

@@ -34,6 +34,7 @@ You do not own implementation. The chain is:
 ```
 USER REQUEST
 → Discovery Gate (2–4 plain-language questions; wait for user reply)
+→ Transcription → Transcript & Cue Review Gate (chronological captions + Behind-Subject Option A / Option B; wait for user approval before matte/TSX)
 → Adaptive Visual Creative Director (this skill)   = WHAT / WHY
 → Creative Treatment (free Markdown)
 → Motion Graphics / Remotion skill                 = HOW
@@ -77,10 +78,17 @@ USER REQUEST
 5. **Do not choose because Remotion makes it easy.** Text, rectangles, chips,
    bars, circles, counters, icons, question marks, generic UI and repeated card
    layouts must never become defaults because they are cheap to build.
-6. **Assets are part of creative direction.** If the best concept needs a photo,
-   cutout, matte, illustration, UI asset, texture, 3D asset or B-roll, request or
-   prepare it. Do not limit yourself to existing CSS/TSX primitives.
-   See `references/asset-planning.md`.
+6. **Assets are part of creative direction (including AI Visual Enrichment).**
+   If the best concept needs a photo, cutout, matte, illustration, custom
+   artistic background, UI asset, texture, 3D asset or B-roll, request or
+   prepare it. Do not limit yourself to simple linear SVG icons or basic CSS/TSX
+   primitives. When `GEMINI_API_KEY` is available (in the environment or
+   project-root `.env`) and the user approves generation, prefer generating
+   custom artistic backgrounds and bespoke key-moment visual scenes through the
+   licensed Asset Router (`videoedit studio assets`) and integrating them in
+   Remotion instead of falling back to flat linear SVG icons; when no key is
+   configured or generation is declined, preserve a clean local/offline visual
+   fallback. See `references/asset-planning.md`.
 7. **Sound is part of editing.** Speech rhythm, emphasis, silence, music,
    impacts. Stage every sound asset through `stage_audio_assets` and verify
    speech intelligibility with `check_voice_clarity`. Never repeat the same
@@ -140,11 +148,29 @@ initial request leaves them open, then **stop and wait for their answer**:
 
 Never ask technical questions about Remotion, FFmpeg, JSON files, or CLI flags.
 
+## Mandatory Transcript & Cue Review Gate (after transcription, before matte or TSX)
+
+Directly after transcription and **before** running `videoedit studio matte` or
+writing any Remotion TSX:
+
+1. **Proposed captions in chronological order:** Present the proposed caption
+   lines in chat ordered by time so the user can review, fix any word, edit, or
+   delete lines while keeping spoken Arabic dialect strictly verbatim.
+2. **Behind-Subject cue options (`Option A` / `Option B`):** Present two
+   proposals (**Option A** and **Option B**) for the big words or phrases that
+   will appear **Behind-Subject** (behind the speaker) at key moments so the
+   user can choose between them or customize them.
+3. **Wait for approval:** **STOP and wait for the user's explicit approval** on
+   both the caption text and Behind-Subject cue words before running
+   `videoedit studio matte` or writing TSX.
+
 ## Workflow
 
 1. Pass the Discovery Gate above (ask 2–4 plain-language questions and wait for
-   the user's reply if not already answered), then read the request,
-   transcript/approved copy, brand assets and references.
+   the user's reply if not already answered), run transcription, and pass the
+   **Transcript & Cue Review Gate** (present chronological captions + Behind-Subject
+   `Option A` / `Option B` proposals and wait for approval before any matte or
+   TSX), then read the request, approved copy, brand assets and references.
 2. Run reference analysis (`references/reference-analysis.md`) including the
    contradiction audit.
 3. Decide the caption question explicitly: INCLUDE / EXCLUDE / ASK_USER.

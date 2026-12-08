@@ -25,6 +25,9 @@ import json
 import os
 import re
 import shutil
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +38,7 @@ from video_edit_agent.advanced.refs import (
     LOGO_EXTS,
     RefsInventory,
 )
+from video_edit_agent.core.env_file import resolve_secret
 from video_edit_agent.core.media import probe
 from video_edit_agent.core.schemas import EDL, Transcript
 from video_edit_agent.creative_motion import frames as frames_mod
@@ -52,6 +56,128 @@ REMOTION_CONTRACT_FILES = (
 _MAX_BRAND_FILE_BYTES = 50 * 1024 * 1024
 AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"})
 _SKIP_AUDIO_SCAN_DIRS = frozenset({"edit", "output", "renders", "cache"})
+USER_SFX_DIR_ENV = "VIDEOEDIT_USER_SFX_DIR"
+USER_FONTS_DIR_ENV = "VIDEOEDIT_USER_FONTS_DIR"
+
+PREFERRED_USER_SFX_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("swoosh", "swoosh"),
+    ("icon button", "icon_button"),
+    ("tech appear", "tech_appear"),
+    ("zoom", "zoom"),
+    ("ting correct", "ting_correct"),
+    ("wrong answer", "wrong_answer"),
+    ("paper slide", "paper_slide"),
+    ("digital next page transition", "digital_next_page_transition"),
+)
+
+GOOGLE_FONTS_OFL_CATALOG: dict[str, tuple[tuple[str, str], ...]] = {
+    "lalezar": (
+        (
+            "Lalezar-Regular.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/lalezar/Lalezar-Regular.ttf",
+        ),
+    ),
+    "ibm plex sans arabic": (
+        (
+            "IBMPlexSansArabic-Regular.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Regular.ttf",
+        ),
+        (
+            "IBMPlexSansArabic-Medium.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Medium.ttf",
+        ),
+        (
+            "IBMPlexSansArabic-Bold.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf",
+        ),
+    ),
+    "cairo": (
+        (
+            "Cairo-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/cairo/Cairo%5Bslnt%2Cwght%5D.ttf",
+        ),
+    ),
+    "tajawal": (
+        (
+            "Tajawal-Regular.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Regular.ttf",
+        ),
+        (
+            "Tajawal-Medium.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Medium.ttf",
+        ),
+        (
+            "Tajawal-Bold.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Bold.ttf",
+        ),
+    ),
+    "almarai": (
+        (
+            "Almarai-Regular.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/almarai/Almarai-Regular.ttf",
+        ),
+        (
+            "Almarai-Bold.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/almarai/Almarai-Bold.ttf",
+        ),
+    ),
+    "noto sans arabic": (
+        (
+            "NotoSansArabic-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwght%5D.ttf",
+        ),
+    ),
+    "noto kufi arabic": (
+        (
+            "NotoKufiArabic-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/notokufiarabic/NotoKufiArabic%5Bwght%5D.ttf",
+        ),
+    ),
+    "alexandria": (
+        (
+            "Alexandria-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/alexandria/Alexandria%5Bwght%5D.ttf",
+        ),
+    ),
+    "changa": (
+        (
+            "Changa-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/changa/Changa%5Bwght%5D.ttf",
+        ),
+    ),
+    "readex pro": (
+        (
+            "ReadexPro-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf",
+        ),
+    ),
+    "rubik": (
+        (
+            "Rubik-Variable.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/rubik/Rubik%5Bwght%5D.ttf",
+        ),
+    ),
+}
+
+_GENERIC_FONT_SUBDIRS = frozenset({
+    "fonts",
+    "font",
+    "static",
+    "variable",
+    "ttf",
+    "otf",
+    "woff",
+    "woff2",
+    "regular",
+    "bold",
+    "medium",
+    "light",
+    "semibold",
+    "extrabold",
+    "black",
+    "italic",
+    "arabic",
+})
 
 
 def creative_dir(edit_dir: Path) -> Path:
@@ -378,6 +504,43 @@ def _update_asset_manifest_audio(creative_dir: Path | None, entries: list[dict])
     manifest_file.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _resolve_optional_dir_env(
+    env_name: str,
+    explicit: Path | str | None = None,
+    *,
+    start: Path | None = None,
+) -> Path | None:
+    """Resolve an optional local library directory from explicit arg, OS env, or project `.env`."""
+    if explicit is not None:
+        raw = str(explicit).strip().strip('"').strip("'")
+        return Path(raw) if raw else None
+    raw_val = os.environ.get(env_name)
+    if not raw_val or not raw_val.strip():
+        raw_val = resolve_secret(env_name, start=start)
+    if not raw_val or not raw_val.strip():
+        return None
+    cleaned = raw_val.strip().strip('"').strip("'")
+    return Path(cleaned) if cleaned else None
+
+
+def _normalize_media_label(text: str) -> str:
+    cleaned = re.sub(r"[_\-/\\]+", " ", text.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _match_preferred_user_sfx(path: Path, root: Path) -> str | None:
+    """Return the matched preferred SFX category key if `path` matches a curated clean SFX type."""
+    try:
+        rel = path.relative_to(root).with_suffix("").as_posix()
+    except ValueError:
+        rel = path.stem
+    norm = _normalize_media_label(rel)
+    for needle, category in PREFERRED_USER_SFX_KEYWORDS:
+        if needle in norm:
+            return category
+    return None
+
+
 def stage_audio_assets(
     ws: Path,
     *,
@@ -387,8 +550,12 @@ def stage_audio_assets(
     user_audio_files: list[Path] | None = None,
     project_root: Path | None = None,
     record_in_asset_manifest: bool = True,
+    user_sfx_dir: Path | str | None = None,
+    include_unmatched_user_sfx: bool = False,
+    max_user_sfx: int = 32,
 ) -> list[dict]:
-    """Stage verified user, brand, and licensed SFX audio assets into `ws/public/sfx/`.
+    """Stage verified user, local-library (`VIDEOEDIT_USER_SFX_DIR`), brand, and licensed SFX audio assets
+    into `ws/public/sfx/`.
 
     Returns path-free manifest entries (never persists private absolute paths).
     """
@@ -444,6 +611,61 @@ def stage_audio_assets(
             for p in _iter_audio_files(pr / sub, skip_dirs=_SKIP_AUDIO_SCAN_DIRS):
                 _try_stage(p, source="user_audio", license_label="user_supplied")
 
+    # 1b. Optional user local SFX library via VIDEOEDIT_USER_SFX_DIR (Unicode/Arabic paths supported)
+    resolved_user_sfx = _resolve_optional_dir_env(
+        USER_SFX_DIR_ENV, user_sfx_dir, start=project_root
+    )
+    if resolved_user_sfx is not None and resolved_user_sfx.is_dir():
+        discovered = _iter_audio_files(resolved_user_sfx, skip_dirs=_SKIP_AUDIO_SCAN_DIRS)
+        preferred_matches: list[tuple[Path, str]] = []
+        other_files: list[Path] = []
+        for p in discovered:
+            cat = _match_preferred_user_sfx(p, resolved_user_sfx)
+            if cat is not None:
+                preferred_matches.append((p, cat))
+            else:
+                other_files.append(p)
+        limit = max(1, int(max_user_sfx))
+        if preferred_matches:
+            staged_count = 0
+            for p, cat in preferred_matches:
+                if staged_count >= limit:
+                    break
+                before = len(entries)
+                _try_stage(
+                    p,
+                    source="user_sfx_library",
+                    license_label="user_local_library",
+                    category=cat,
+                )
+                if len(entries) > before:
+                    staged_count += 1
+            if include_unmatched_user_sfx:
+                for p in other_files:
+                    if staged_count >= limit:
+                        break
+                    before = len(entries)
+                    _try_stage(
+                        p,
+                        source="user_sfx_library",
+                        license_label="user_local_library",
+                    )
+                    if len(entries) > before:
+                        staged_count += 1
+        else:
+            staged_count = 0
+            for p in other_files:
+                if staged_count >= limit:
+                    break
+                before = len(entries)
+                _try_stage(
+                    p,
+                    source="user_sfx_library",
+                    license_label="user_local_library",
+                )
+                if len(entries) > before:
+                    staged_count += 1
+
     # Load registry upfront so brand_folder/sfx entries governed by registry.json are handled in step 3
     b_folder = Path(brand_folder) if brand_folder is not None else None
     registry = load_registry(directory=sfx_dir, brand_dir=b_folder)
@@ -472,7 +694,7 @@ def stage_audio_assets(
                 continue
             _try_stage(p, source="brand_audio", license_label="brand_owned")
 
-    # 3. Licensed SFX registry entries (empty repo default stages nothing cleanly)
+    # 3. Licensed SFX registry entries (repo default ships 5 CC0-1.0 WAVs as clean fallback)
     if not registry.empty:
         for asset in registry.assets:
             license_str = asset.license.strip() if isinstance(asset.license, str) else ""
@@ -492,6 +714,257 @@ def stage_audio_assets(
 
     if record_in_asset_manifest:
         _update_asset_manifest_audio(creative_dir, entries)
+    return entries
+
+
+def _norm_font_tokens(text: str) -> list[str]:
+    cleaned = re.sub(r"[^a-z0-9\u0600-\u06ff]+", " ", text.lower())
+    return [tok for tok in cleaned.split() if tok]
+
+
+def _norm_font_compact(text: str) -> str:
+    return "".join(_norm_font_tokens(text))
+
+
+def _iter_font_files(root_dir: Path) -> list[Path]:
+    if not root_dir.is_dir():
+        return []
+    found: list[Path] = []
+    for p in sorted(root_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        try:
+            rel_parts = p.relative_to(root_dir).parts
+        except ValueError:
+            rel_parts = (p.name,)
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        if p.suffix.lower() in FONT_EXTS:
+            found.append(p)
+    return found
+
+
+def _match_local_fonts(fonts_root: Path, family: str) -> list[Path]:
+    """Find matching font files for `family` in `fonts_root` (direct files or matching subfolders like `IBM/`)."""
+    fam_tokens = _norm_font_tokens(family)
+    fam_compact = "".join(fam_tokens)
+    if not fam_compact:
+        return []
+
+    matches: list[Path] = []
+    for p in _iter_font_files(fonts_root):
+        stem_compact = _norm_font_compact(p.stem)
+        if fam_compact in stem_compact:
+            matches.append(p)
+            continue
+        if len(fam_tokens) >= 2:
+            prefix2 = "".join(fam_tokens[:2])
+            if len(prefix2) >= 4 and stem_compact.startswith(prefix2):
+                matches.append(p)
+                continue
+        try:
+            parent_parts = p.relative_to(fonts_root).parts[:-1]
+        except ValueError:
+            parent_parts = ()
+        for part in parent_parts:
+            part_tokens = _norm_font_tokens(part)
+            part_compact = "".join(part_tokens)
+            if not part_compact or part_compact in _GENERIC_FONT_SUBDIRS:
+                continue
+            if fam_compact == part_compact or fam_compact in part_compact:
+                matches.append(p)
+                break
+            # Subfolder prefix match (e.g. `IBM/` or `IBM Plex/` matches `IBM Plex Sans Arabic`)
+            if (
+                len(part_tokens) <= len(fam_tokens)
+                and fam_tokens[: len(part_tokens)] == part_tokens
+                and len(part_compact) >= 3
+            ):
+                matches.append(p)
+                break
+    return matches
+
+
+def _default_font_downloader(url: str, dest: Path) -> Path | None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "video-edit-agent/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = resp.read()
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None
+    if not data:
+        return None
+    dest.write_bytes(data)
+    return dest
+
+
+def _update_asset_manifest_fonts(creative_dir: Path | None, entries: list[dict]) -> None:
+    if creative_dir is None:
+        return
+    manifest_file = Path(creative_dir) / "asset_manifest.json"
+    if not manifest_file.is_file():
+        return
+    try:
+        doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict):
+        return
+    doc["font_assets"] = entries
+    manifest_file.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def stage_fonts(
+    ws: Path,
+    font_families: list[str] | tuple[str, ...] | str,
+    *,
+    user_fonts_dir: Path | str | None = None,
+    allow_download: bool = True,
+    downloader: Callable[[str, Path], Path | None] | None = None,
+    cache_dir: Path | None = None,
+    creative_dir: Path | None = None,
+    project_root: Path | None = None,
+    record_in_asset_manifest: bool = True,
+) -> list[dict]:
+    """Stage approved font families into `ws/public/brand/fonts/`.
+
+    1. Looks first in `VIDEOEDIT_USER_FONTS_DIR` (or explicit `user_fonts_dir`; Unicode/Arabic paths
+       and both direct font files and subfolders such as `IBM/` are supported).
+    2. If not found locally and `allow_download=True`, downloads OFL-licensed font files from
+       Google Fonts (`GOOGLE_FONTS_OFL_CATALOG`) so external users get the exact same typography.
+    3. Degrades cleanly without crashing if offline or if a font family is unavailable.
+    Never persists private absolute paths in returned entries or manifests.
+    """
+    families = [font_families] if isinstance(font_families, str) else list(font_families)
+    dest_dir = Path(ws) / "public" / "brand" / "fonts"
+    resolved_user_fonts = _resolve_optional_dir_env(
+        USER_FONTS_DIR_ENV, user_fonts_dir, start=project_root
+    )
+    dl_fn = downloader or _default_font_downloader
+
+    entries: list[dict] = []
+    seen_dest_names: set[str] = set()
+
+    def _stage_one_font(src: Path, *, family: str, source: str, license_label: str) -> None:
+        p = Path(src)
+        if not p.is_file() or p.suffix.lower() not in FONT_EXTS:
+            return
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return
+        if size == 0 or size > _MAX_BRAND_FILE_BYTES:
+            return
+        dest_name = f"{_safe_name(p.stem)}{p.suffix.lower()}"
+        if dest_name.lower() in seen_dest_names:
+            idx = 2
+            while f"{_safe_name(p.stem)}_{idx}{p.suffix.lower()}".lower() in seen_dest_names:
+                idx += 1
+            dest_name = f"{_safe_name(p.stem)}_{idx}{p.suffix.lower()}"
+        seen_dest_names.add(dest_name.lower())
+        _place(p, dest_dir / dest_name)
+        entries.append(
+            {
+                "family": family,
+                "name": dest_name,
+                "public": f"brand/fonts/{dest_name}",
+                "source": source,
+                "license": license_label,
+                "status": "staged",
+                "sha": file_sha(dest_dir / dest_name),
+            }
+        )
+
+    for raw_family in families:
+        family = str(raw_family).strip()
+        if not family:
+            continue
+
+        # 1. Prefer user's local fonts library (VIDEOEDIT_USER_FONTS_DIR)
+        local_hits = (
+            _match_local_fonts(resolved_user_fonts, family)
+            if (resolved_user_fonts is not None and resolved_user_fonts.is_dir())
+            else []
+        )
+        if local_hits:
+            for font_file in local_hits:
+                _stage_one_font(
+                    font_file,
+                    family=family,
+                    source="user_fonts_library",
+                    license_label="user_local_library",
+                )
+            continue
+
+        # 2. Fallback: download OFL font from Google Fonts
+        catalog_key = " ".join(_norm_font_tokens(family))
+        catalog_items = GOOGLE_FONTS_OFL_CATALOG.get(catalog_key)
+        if not catalog_items:
+            entries.append(
+                {
+                    "family": family,
+                    "name": None,
+                    "public": None,
+                    "source": "google_fonts_ofl",
+                    "license": "OFL-1.1",
+                    "status": "fallback_unavailable",
+                    "fallback_reason": "unknown_font_family",
+                    "fallback_urls": [],
+                }
+            )
+            continue
+
+        if not allow_download:
+            entries.append(
+                {
+                    "family": family,
+                    "name": None,
+                    "public": None,
+                    "source": "google_fonts_ofl",
+                    "license": "OFL-1.1",
+                    "status": "fallback_unavailable",
+                    "fallback_reason": "download_disabled",
+                    "fallback_urls": [url for _, url in catalog_items],
+                }
+            )
+            continue
+
+        staged_for_family = 0
+        for fname, url in catalog_items:
+            target = (Path(cache_dir) / fname) if cache_dir is not None else (dest_dir / fname)
+            if cache_dir is not None and target.is_file() and target.stat().st_size > 0:
+                downloaded: Path | None = target
+            else:
+                try:
+                    downloaded = dl_fn(url, target)
+                except Exception:  # noqa: BLE001 - graceful degradation when offline
+                    downloaded = None
+            if downloaded is not None and Path(downloaded).is_file() and Path(downloaded).stat().st_size > 0:
+                _stage_one_font(
+                    Path(downloaded),
+                    family=family,
+                    source="google_fonts_ofl",
+                    license_label="OFL-1.1",
+                )
+                staged_for_family += 1
+
+        if staged_for_family == 0:
+            entries.append(
+                {
+                    "family": family,
+                    "name": None,
+                    "public": None,
+                    "source": "google_fonts_ofl",
+                    "license": "OFL-1.1",
+                    "status": "fallback_unavailable",
+                    "fallback_reason": "download_failed",
+                    "fallback_urls": [url for _, url in catalog_items],
+                }
+            )
+
+    if record_in_asset_manifest:
+        _update_asset_manifest_fonts(creative_dir, entries)
     return entries
 
 
@@ -797,8 +1270,12 @@ def build_workspace(
 __all__ = [
     "AUDIO_EXTS",
     "CREATIVE_DIRNAME",
+    "GOOGLE_FONTS_OFL_CATALOG",
+    "PREFERRED_USER_SFX_KEYWORDS",
     "REMOTION_CONTRACT_DIRNAME",
     "REMOTION_CONTRACT_FILES",
+    "USER_FONTS_DIR_ENV",
+    "USER_SFX_DIR_ENV",
     "build_workspace",
     "clean_timeline_transcript",
     "creative_dir",
@@ -808,5 +1285,6 @@ __all__ = [
     "load_manifest",
     "manifest_path",
     "stage_audio_assets",
+    "stage_fonts",
     "workspace_dir",
 ]

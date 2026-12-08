@@ -37,6 +37,23 @@ assets or highlight keywords) whenever the initial request leaves them open,
 then **stop and wait** for their reply. Never ask the user about CLI flags,
 file paths, or Remotion internals.
 
+## 0.5 Mandatory Transcript & Cue Review Gate (after transcription, before matte or TSX)
+
+Directly after transcription finishes and **before** running `videoedit studio matte`
+or writing any Remotion TSX in `workspace/src/`:
+
+1. **Chronological caption review in chat:** Display the proposed caption lines
+   in time order (e.g. `[01] 00:00.00–00:02.10 "..."`) so the user can review
+   every word, fix any transcription error, edit, or delete lines. Spoken Arabic
+   dialect stays strictly verbatim unless the user explicitly provides an edit.
+2. **Behind-Subject cue proposals (`Option A` / `Option B`):** Present two
+   concrete proposals — **Option A** and **Option B** — for the large display
+   words or phrases that will appear **Behind-Subject** (behind the speaker) at
+   the key moments, so the user can choose one or customize the wording.
+3. **Wait for explicit user approval:** **STOP and wait** for the user's
+   confirmation on both the caption lines and the Behind-Subject cue words
+   before running `videoedit studio matte` or authoring TSX.
+
 ## 1. Workspace brief contract (`edit/creative/brief.md`)
 
 Write the treatment in `edit/creative/brief.md` (and consume

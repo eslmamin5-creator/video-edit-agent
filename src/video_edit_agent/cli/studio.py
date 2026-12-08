@@ -493,11 +493,15 @@ def matte(
     ),
     sample_fps: float | None = typer.Option(
         None, "--sample-fps",
-        help="Mask sampling rate in fps (default 6.0; raise for fast motion).",
+        help="Mask sampling rate in fps (default: matches source_fps to prevent ghosting).",
     ),
     qa: bool = typer.Option(
         True, "--qa/--no-qa",
         help="Generate high-contrast edge QA sheet in edit/creative/qa/matte_<name>_edges.jpg.",
+    ),
+    allow_long_matte: bool = typer.Option(
+        False, "--allow-long-matte",
+        help="Allow matte clips longer than 10.0s (not recommended; risks ghosting and slow processing).",
     ),
 ):
     """Cut the speaker out of the clean video (alpha WebM in public/matte/) for use as a layer in your TSX."""
@@ -507,12 +511,14 @@ def matte(
         res = tools.make_matte(
             ws, ws / "public" / "clean.mp4", ProjectPaths.for_source(Path(video)).cache_dir,
             start=start, end=end, name=name, width=width or None,
-            sample_fps=sample_fps, generate_qa=qa,
+            sample_fps=sample_fps, generate_qa=qa, allow_long_matte=allow_long_matte,
         )
     except (runtime_mod.StudioUnavailable, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"Matte ready: staticFile(\"{res.public_name}\")  (covers {start}s..{end}s of the clean video)")
+    if res.meta_path is not None:
+        console.print(f"Matte metadata: {res.meta_path}")
     if res.qa_sheet_path is not None:
         console.print(f"Matte edge QA sheet: {res.qa_sheet_path}")
 

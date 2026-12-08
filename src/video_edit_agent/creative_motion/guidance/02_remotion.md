@@ -65,12 +65,29 @@ Read all five contract modules before authoring or revising workspace TSX:
   `interpolate()` (with clamped extrapolation), `spring()`, and `Easing`. Never
   use CSS `transition`/`animation`, `setTimeout`, `setInterval`,
   `requestAnimationFrame`, or unseeded `Math.random()`.
-- **Fonts before first paint.** Load real brand fonts via `@font-face` pointing
-  at `staticFile("brand/fonts/...")` (or `@remotion/fonts` if added) and wait for
-  fonts to settle before rendering frames.
+- **Fonts before first paint.** Load real brand or staged Arabic fonts via
+  `@font-face` pointing at `staticFile("brand/fonts/...")` (staged via
+  `stage_fonts`, which copies locally from `VIDEOEDIT_USER_FONTS_DIR` when
+  present or downloads OFL fonts from Google Fonts) and wait for fonts to settle
+  before rendering frames.
+- **AI Visual Enrichment via Asset Router.** When `GEMINI_API_KEY` is configured
+  (in the environment or project-root `.env`) and the user explicitly approves
+  generation (`videoedit review asset present` -> user approval -> `approve`),
+  prefer generating custom artistic backgrounds and bespoke visual scenes for
+  key moments through the licensed Asset Router (`videoedit studio assets`,
+  staged under `public/assets/generated/`) and integrating them in Remotion
+  (`<Img src={staticFile("assets/generated/...")} />`) instead of relying solely
+  on simple linear SVG icons. When `GEMINI_API_KEY` is absent or generation is
+  declined, maintain a clean local/offline fallback path using project/brand
+  assets, extracted source frames, or purposeful typography and framing.
 - **Video and subject mattes.** Use `<OffthreadVideo>` for `public/clean.mp4` and
   video overlays. Subject cutouts from `videoedit studio matte` are VP9 alpha WebM
-  files rendered with `<OffthreadVideo transparent>`. Cutouts default to a
+  files accompanied by `<name>.meta.json` (`start_sec`, `end_sec`, `source_fps`)
+  and rendered with `<OffthreadVideo transparent muted>`. By default, mattes match
+  `source_fps` and are capped at 10.0s (unless `--allow-long-matte` is passed) to
+  prevent ghosting; align `<Sequence from={...}>` / `startFrom` exactly with
+  `start_sec * source_fps` and never overlap two matte clips on the same frames
+  (verified by `tools.lint()`'s `MATTE_SYNC_MISMATCH` check). Cutouts default to a
   practical width (`1080`, configurable via `--width N` or `0` for full canvas)
   and scale to the canvas; increase width only when inspected frames show edge
   softness or aliasing. Matte once per window, reuse across moments, and never run

@@ -11,7 +11,7 @@ The one rule that overrides everything else is **never translate or
 formalize spoken Arabic dialect** — see the "Non-negotiable rule" section in
 `agent/core_instructions.md`.
 
-For creative video edits (`--scope creative`), four execution gates are
+For creative video edits (`--scope creative`), five execution gates are
 non-negotiable (see `agent/core_instructions.md` and `agent/adapters/claude.md`):
 
 1. **No Custom Render Scripts:** Never write `render_script.py` or build video
@@ -23,12 +23,21 @@ non-negotiable (see `agent/core_instructions.md` and `agent/adapters/claude.md`)
    short, plain-language, non-technical discovery questions (goal/platform,
    visual/appearance style, preferred assets or highlight keywords) and wait
    for the user's answer.
-3. **Interactive Browser Preview Gate:** Never run a final
+3. **Transcript & Cue Review Gate (before matte or TSX):** Directly after
+   transcription and BEFORE running `videoedit studio matte` or writing any
+   Remotion TSX, present in chat: (a) the proposed caption lines ordered
+   chronologically so the user can review, correct, edit, or delete any words
+   (keeping spoken Arabic dialect verbatim), and (b) two options (**Option A**
+   / **Option B**) for the large **Behind-Subject** highlight words/phrases at
+   key moments so the user can choose or edit them. **STOP and wait for the
+   user's approval** on both the caption text and Behind-Subject cues before
+   running `videoedit studio matte` or writing TSX.
+4. **Interactive Browser Preview Gate:** Never run a final
    `videoedit studio render` (or `full-review render`) before launching
    `videoedit studio preview <video>`, sharing the `http://localhost:<port>`
    URL with the user for interactive browser review/adjustments, and getting
    their explicit approval (`--user-quote`) to render.
-4. **Sound Staging & Anti-Pattern:** Route all SFX/music through
+5. **Sound Staging & Anti-Pattern:** Route all SFX/music through
    `stage_audio_assets` and verify every render with `check_voice_clarity`.
    Never repeat the same `pop`/`whoosh` mechanically on every word without
    dynamic variation or a supportive musical/ambient layer fitting the

@@ -1,3 +1,59 @@
 {
-  "assets": []
+  "assets": [
+    {
+      "id": "cc0_soft_whoosh",
+      "category": "soft_whoosh",
+      "file": "soft_whoosh.wav",
+      "energy": "low",
+      "duration_s": 0.35,
+      "style": "airy",
+      "allowed_intents": ["subtle_motion", "transition"],
+      "recommended_events": ["punch_in", "slow_push"],
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "cc0_fast_whoosh",
+      "category": "fast_whoosh",
+      "file": "fast_whoosh.wav",
+      "energy": "medium",
+      "duration_s": 0.22,
+      "style": "clean",
+      "allowed_intents": ["subtle_motion", "transition"],
+      "recommended_events": ["punch_in", "reframe"],
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "cc0_transition_sweep",
+      "category": "transition_sweep",
+      "file": "transition_sweep.wav",
+      "energy": "low",
+      "duration_s": 0.45,
+      "style": "airy",
+      "allowed_intents": ["transition"],
+      "recommended_events": ["replacement_in", "replacement_out"],
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "cc0_impact_soft",
+      "category": "impact_soft",
+      "file": "impact_soft.wav",
+      "energy": "low",
+      "duration_s": 0.3,
+      "style": "soft",
+      "allowed_intents": ["impact", "accent"],
+      "recommended_events": ["key_reveal"],
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "cc0_text_tick_soft",
+      "category": "text_tick_soft",
+      "file": "text_tick_soft.wav",
+      "energy": "low",
+      "duration_s": 0.12,
+      "style": "clean",
+      "allowed_intents": ["accent"],
+      "recommended_events": ["key_reveal", "text_reveal"],
+      "license": "CC0-1.0"
+    }
+  ]
 }

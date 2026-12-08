@@ -1,28 +1,28 @@
-# SFX pack (intentionally empty)
+# Default CC0-1.0 SFX Pack
 
-This directory is the home of the tiny curated sound-effect pack described by
-`video_edit_agent.sound.registry`. **It ships with no audio files.** No sound
-effect has been downloaded, generated or bundled, so the production behaviour
-today is: every sound intent resolves to *no sound*, and a render never depends
-on one.
+This directory contains the small curated default sound-effect pack described by
+`video_edit_agent.sound.registry`. It ships with **5 original, procedurally
+synthesized `.wav` files dedicated to the public domain under `CC0-1.0`**, so
+every installation has clean, legally safe, voice-friendly audio cues out of the
+box without requiring any external download or paid library.
 
-## What goes here (when a legally safe pack exists)
+## Included assets (`CC0-1.0`)
 
-- `registry.json`: one entry per asset (`id`, `category`, `file`, `energy`,
-  `duration_s`, `style`, `allowed_intents`, `recommended_events`, `license`).
-- the audio files those entries name (`.wav`), a few dozen at most.
+- `soft_whoosh.wav` (`cc0_soft_whoosh`, `soft_whoosh`, 0.35s)
+- `fast_whoosh.wav` (`cc0_fast_whoosh`, `fast_whoosh`, 0.22s)
+- `transition_sweep.wav` (`cc0_transition_sweep`, `transition_sweep`, 0.45s)
+- `impact_soft.wav` (`cc0_impact_soft`, `impact_soft`, 0.30s)
+- `text_tick_soft.wav` (`cc0_text_tick_soft`, `text_tick_soft`, 0.12s)
 
-Categories: `soft_whoosh`, `fast_whoosh`, `reverse_soft`, `transition_sweep`,
-`impact_soft`, `text_tick_soft`.
+All files are 44.1 kHz, 16-bit mono PCM peaked around -12 dBFS to protect voice
+clarity. Users can optionally override/supplement this pack with their own local
+SFX folder via `VIDEOEDIT_USER_SFX_DIR` (Unicode/Arabic paths supported), or a
+brand drop-in under `brands/<brand>/sfx/`.
 
 ## Rules
 
-- One shared pack. Sounds are not organised per brand; the profile
-  (`minimal` / `dynamic` / `none`) decides how much of the pack is used.
-- Only add a file whose licence allows redistribution, and record it in the
-  entry's `license` field. Do not add anything of unknown origin.
-- The AI never browses this directory and never names a file. It only proposes
-  a sound *intent*; `sound.resolver` picks the asset deterministically.
-- Tests use synthetic fixtures generated at test time, never files from here.
-- An optional `brands/<brand>/sfx/` drop-in with the same layout is honoured
-  for future use; there is no manager for it.
+- Only add files whose license allows redistribution, and record it in each
+  entry's `license` field (`CC0-1.0` for repo defaults).
+- Never stage or bundle unlicensed files of unknown origin.
+- Every sound remains optional: silence is always a valid creative choice, and a
+  render never fails if no SFX is staged.

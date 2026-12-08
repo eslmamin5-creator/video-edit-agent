@@ -51,13 +51,24 @@ below is additive, not a replacement.
    user's language (goal/target platform, desired visual/appearance style, and
    any preferred assets or highlight keywords) and **STOP and wait for the
    user's reply**.
-3. **Interactive Browser Preview Gate:** Never run a final
+3. **Mandatory Transcript & Cue Review Gate (before matte or TSX):** Directly
+   after transcription and **before** running `videoedit studio matte` or
+   writing Remotion TSX, present in chat:
+   - the proposed caption lines ordered chronologically so the user can review,
+     correct any word, delete, or edit them (spoken Arabic dialect preserved
+     verbatim);
+   - two proposals (**Option A** / **Option B**) for the big **Behind-Subject**
+     highlight words or phrases at key moments so the user can pick or edit
+     them.
+   **STOP and wait for the user's approval** on both the caption lines and the
+   Behind-Subject cues before running `videoedit studio matte` or authoring TSX.
+4. **Interactive Browser Preview Gate:** Never run a final
    `videoedit studio render` (or `full-review render`) before launching
    `videoedit studio preview <video>` (alias of `videoedit studio review <video>`),
    presenting the `http://localhost:<port>` URL to the user for interactive
    browser inspection and adjustments, and receiving their explicit approval
    (`--user-quote`) to render.
-4. **Sound Staging & Anti-Pattern:** Pass all sound effects and music assets
+5. **Sound Staging & Anti-Pattern:** Pass all sound effects and music assets
    exclusively through `stage_audio_assets` (`workspace/public/sfx/`) and verify
    every render with `check_voice_clarity`. Never repeat the same `pop` or
    `whoosh` mechanically on every word; vary dynamics intentionally, preserve
