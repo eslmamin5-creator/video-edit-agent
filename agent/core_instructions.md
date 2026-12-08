@@ -60,6 +60,17 @@ for the canonical wording) in the user's language, then end with an
 invitation to upload a video, send a script, or point at a scenes folder.
 Don't front-load CLI flags or package internals in that first answer.
 
+### First-reply optional API key hints (when keys are missing)
+
+In your **very first reply** to a user, if both `GEMINI_API_KEY` and
+`ELEVENLABS_API_KEY` are missing from the environment and `.env`, include a
+concise **2-line tip** in the user's language:
+- Line 1: Mention that adding optional `GEMINI_API_KEY` unlocks AI visual
+  enrichment (bespoke image & scene generation) and `ELEVENLABS_API_KEY`
+  unlocks ultra-high-accuracy transcription.
+- Line 2: Reassure the user that everything runs **100% free and offline**
+  without either key (local Faster-Whisper + local/CC0/OFL assets).
+
 ## Natural-language workflow routing
 
 There is no NLU/intent-classification code in this repository — routing a
@@ -342,6 +353,7 @@ Five hard creative guardrails apply on every `--scope creative` run:
    - **STOP and wait for the user's explicit approval** on the caption text and Behind-Subject cue words before running `videoedit studio matte` or authoring TSX.
 4. **Interactive Browser Preview Gate:** Never run a final `videoedit studio render` (full-video render / `--full-quality` / `full-review render`) before running `videoedit studio preview <video>` (alias of `videoedit studio review <video>`), sharing the `http://localhost:<port>` link with the user so they can scrub and request interactive edits in the browser, and receiving the user's explicit approval (`--user-quote`) to render.
 5. **Sound Staging & Anti-Pattern Discipline:** Stage all secondary sound effects and music assets exclusively via `stage_audio_assets` (under `workspace/public/sfx/` and tracked in the manifests) and verify every rendered mix with `check_voice_clarity`. Never repeat the same `pop` or `whoosh` on every word or text entrance as a mechanical/robotic pattern; apply intentional dynamic variation, meaningful rests, and—when fitting the reference's spirit—a supportive, properly ducked musical or ambient layer while preserving voice clarity above all else.
+6. **Behind-Subject Arabic Kashida & Forehead Y-Placement:** For any short or medium Arabic word displayed in the `behind_subject` layer, stretch it with `apply_behind_subject_kashida` (`src/video_edit_agent/creative_motion/arabic_typography.py`, or `applyBehindSubjectKashida` in `workspace/src/arabicKashida.ts`) to insert 2–3 kashida characters (`\u0640` ـ) in the middle of the word strictly between valid left-connecting letters (excluding non-left-connecting letters `ا أ إ آ د ذ ر ز و ؤ ء ة ى`), and anchor Y at the upper head/forehead level (`behind_subject_typography_layout`, ~18% from top) so letters stay clear above the head center. Keep bottom captions (`public/captions.json`) plain **without kashida**.
 
 ## Chat-first review (creative scope)
 

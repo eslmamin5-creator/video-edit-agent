@@ -440,6 +440,7 @@ def test_ai_visual_enrichment_docs_and_asset_router_behavior(tmp_path: Path, mon
 
 
 def test_shipped_cc0_default_sfx_pack_has_5_wavs_and_stages_cleanly(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(SFX_DIR_ENV, raising=False)
     monkeypatch.delenv(tools.USER_SFX_DIR_ENV, raising=False)
 
@@ -568,6 +569,7 @@ def test_stage_fonts_copies_from_user_fonts_dir_direct_and_subfolders(tmp_path: 
 
 
 def test_stage_fonts_falls_back_to_google_fonts_ofl_and_handles_offline_cleanly(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(workspace.USER_FONTS_DIR_ENV, raising=False)
     cdir, ws = _make_minimal_lint_workspace(tmp_path)
 
@@ -622,3 +624,205 @@ def test_env_example_and_gitignore_cover_h7_variables():
     ]
     assert ".env" in gitignore_lines
     assert "!.env.example" in gitignore_lines
+
+
+# ---------------------------------------------------------------------------
+# 7. Commit H7.1: Frame-accurate matte trim, strict 1-frame lint, Arabic kashida, key hints
+# ---------------------------------------------------------------------------
+
+
+def test_matte_ffmpeg_commands_are_frame_accurate_without_pre_input_ss(tmp_path: Path, monkeypatch):
+    import video_edit_agent.core.media as media_mod
+    import video_edit_agent.subject.compositor as compositor_mod
+    import video_edit_agent.subject.detect as detect_mod
+    import video_edit_agent.subject.segment as segment_mod
+
+    # 1. segment._extract_sampled_frames uses trim + setpts=PTS-STARTPTS after -i (no -ss before -i)
+    seg_cmds: list[list[str]] = []
+
+    def fake_seg_run(cmd, **_kwargs):
+        seg_cmds.append(list(cmd))
+        return type("Proc", (), {"returncode": 1, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(segment_mod, "run", fake_seg_run)
+    segment_mod._extract_sampled_frames(tmp_path / "clean.mp4", 3.25, 6.25, 30.0)
+    assert len(seg_cmds) == 1
+    cmd = seg_cmds[0]
+    assert "-i" in cmd
+    if "-ss" in cmd:
+        assert cmd.index("-ss") > cmd.index("-i")
+    vf_val = cmd[cmd.index("-vf") + 1]
+    assert "trim=start=3.250000:end=6.250000" in vf_val
+    assert "setpts=PTS-STARTPTS" in vf_val
+
+    # 2. tools.make_matte encodes with trim + setpts=PTS-STARTPTS after -i
+    _cdir, ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=15.0)
+    clean_video = ws / "public" / "clean.mp4"
+    fake_cut = tmp_path / "cut.mov"
+    fake_cut.write_bytes(b"qtrle-mov")
+    encode_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(detect_mod, "is_available", lambda: True)
+    monkeypatch.setattr(compositor_mod, "render_subject_cutout", lambda *a, **k: fake_cut)
+
+    def fake_encode_run(c, **_kwargs):
+        encode_cmds.append(list(c))
+        Path(c[-1]).write_bytes(b"vp9-webm")
+        return type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(media_mod, "run", fake_encode_run)
+    res = tools.make_matte(ws, clean_video, tmp_path / "cache", start=3.2, end=6.2, name="fa_clip", generate_qa=False)
+
+    assert len(encode_cmds) == 1
+    enc_cmd = encode_cmds[0]
+    assert "-i" in enc_cmd
+    if "-ss" in enc_cmd:
+        assert enc_cmd.index("-ss") > enc_cmd.index("-i")
+    assert "setpts=PTS-STARTPTS" in enc_cmd[enc_cmd.index("-vf") + 1]
+
+    meta_data = json.loads(res.meta_path.read_text(encoding="utf-8"))
+    assert meta_data["start_frame"] == round(3.2 * 30.0) == 96
+    assert meta_data["end_frame"] == round(6.2 * 30.0) == 186
+
+
+def test_lint_matte_sync_mismatch_rejects_even_single_frame_drift(tmp_path: Path):
+    cdir, ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=15.0)
+    matte_dir = ws / "public" / "matte"
+    matte_dir.mkdir(parents=True, exist_ok=True)
+    (matte_dir / "exact.webm").write_bytes(b"fake-webm")
+    (matte_dir / "exact.meta.json").write_text(
+        json.dumps(
+            {
+                "start_sec": 3.0,
+                "end_sec": 6.0,
+                "source_fps": 30.0,
+                "start_frame": 90,
+                "end_frame": 180,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    main_tsx = ws / "src" / "Main.tsx"
+
+    # Exact match (from=90) -> passes
+    main_tsx.write_text(
+        """
+        import {AbsoluteFill, OffthreadVideo, Sequence, staticFile} from "remotion";
+        export const Main = () => (
+          <AbsoluteFill>
+            <OffthreadVideo src={staticFile("clean.mp4")} />
+            <Sequence from={90} durationInFrames={90}>
+              <OffthreadVideo src={staticFile("matte/exact.webm")} transparent muted />
+            </Sequence>
+          </AbsoluteFill>
+        );
+        """,
+        encoding="utf-8",
+    )
+    assert not any(f.code == "MATTE_SYNC_MISMATCH" for f in tools.lint(cdir))
+
+    # Even a +1 or -1 frame drift MUST be rejected by MATTE_SYNC_MISMATCH
+    for drifted_from in (89, 91):
+        main_tsx.write_text(
+            f"""
+            import {{AbsoluteFill, OffthreadVideo, Sequence, staticFile}} from "remotion";
+            export const Main = () => (
+              <AbsoluteFill>
+                <OffthreadVideo src={{staticFile("clean.mp4")}} />
+                <Sequence from={{{drifted_from}}} durationInFrames={{90}}>
+                  <OffthreadVideo src={{staticFile("matte/exact.webm")}} transparent muted />
+                </Sequence>
+              </AbsoluteFill>
+            );
+            """,
+            encoding="utf-8",
+        )
+        drift_findings = [f for f in tools.lint(cdir) if f.code == "MATTE_SYNC_MISMATCH"]
+        assert drift_findings, f"Expected MATTE_SYNC_MISMATCH for 1-frame drift from={drifted_from}"
+
+
+def test_apply_behind_subject_kashida_respects_non_connecting_letters_and_forehead_y(tmp_path: Path):
+    kashida = tools.KASHIDA
+    non_left = tools.NON_LEFT_CONNECTING_LETTERS
+
+    # Words with valid left-connecting letters get 2-3 kashidas in the middle
+    for word in ("فيديو", "المحتوى", "براند", "نجاح", "الذكاء", "صناعة المحتوى"):
+        stretched = tools.apply_behind_subject_kashida(word)
+        assert kashida in stretched, f"Expected kashida in {word!r} -> {stretched!r}"
+        # Never insert kashida immediately after a non-left-connecting letter (ا أ إ آ د ذ ر ز و ؤ ء ة ى)
+        for idx, ch in enumerate(stretched[:-1]):
+            if ch in non_left and ch != kashida:
+                assert stretched[idx + 1] != kashida, (
+                    f"Illegal kashida after non-connecting letter {ch!r} in {word!r} -> {stretched!r}"
+                )
+        # Stripping kashida recovers the exact original Arabic text (dialect-safe)
+        assert stretched.replace(kashida, "") == word
+
+    # Specifically verify د, و, ا never receive a trailing kashida
+    assert "د" + kashida not in tools.apply_behind_subject_kashida("فيديو")
+    assert "و" + kashida not in tools.apply_behind_subject_kashida("المحتوى")
+    assert "ا" + kashida not in tools.apply_behind_subject_kashida("براند")
+    assert "ا" + kashida not in tools.apply_behind_subject_kashida("الذكاء")
+
+    # Words whose letters are all non-left-connecting remain completely untouched
+    for unstretchable in ("ورد", "أداة", "دور", "زوار", "لا"):
+        assert tools.apply_behind_subject_kashida(unstretchable) == unstretchable
+
+    # Mixed English / digits remain untouched while Arabic word is stretched
+    mixed = tools.apply_behind_subject_kashida("AI فيديو 2026")
+    assert mixed.startswith("AI ") and mixed.endswith(" 2026") and kashida in mixed
+
+    # Idempotent: calling twice does not double-insert kashida
+    once = tools.apply_behind_subject_kashida("المحتوى")
+    assert tools.apply_behind_subject_kashida(once) == once
+
+    # Forehead / upper-head Y layout helper
+    layout = tools.behind_subject_typography_layout("فيديو", frame_height=1920)
+    assert layout.kashida_applied is True
+    assert layout.anchor == "upper_head_forehead"
+    assert 0.12 <= layout.y_ratio <= 0.28
+    assert layout.y_px == round(layout.y_ratio * 1920)
+
+    # Remotion template TypeScript helper exists
+    ts_helper = REPO_ROOT / "src" / "video_edit_agent" / "creative_motion" / "template" / "src" / "arabicKashida.ts"
+    assert ts_helper.is_file()
+    ts_text = ts_helper.read_text(encoding="utf-8")
+    assert "applyBehindSubjectKashida" in ts_text and "behindSubjectYLayout" in ts_text
+
+    # Kashida-stretched behind-subject word from transcript does NOT trigger false lint warning
+    cdir, ws = _make_minimal_lint_workspace(tmp_path)
+    (ws / "public" / "transcript.json").write_text(
+        json.dumps({"segments": [{"id": "s0", "start": 0.0, "end": 3.0, "text": "صناعة المحتوى"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    stretched_title = tools.apply_behind_subject_kashida("المحتوى")
+    (ws / "src" / "Main.tsx").write_text(
+        f'export const Main = () => <div>{stretched_title}</div>;\n',
+        encoding="utf-8",
+    )
+    assert not any(f.code == "arabic-text-not-from-speech" for f in tools.lint(cdir))
+
+
+def test_h7_1_kashida_rule_and_first_reply_api_key_hints_in_instructions():
+    claude_md = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    core_md = (REPO_ROOT / "agent" / "core_instructions.md").read_text(encoding="utf-8")
+    adapter_md = (REPO_ROOT / "agent" / "adapters" / "claude.md").read_text(encoding="utf-8")
+
+    # Kashida rule documented in CLAUDE.md and core_instructions.md (bottom captions without kashida)
+    for label, text in (("CLAUDE.md", claude_md), ("agent/core_instructions.md", core_md)):
+        assert "apply_behind_subject_kashida" in text, label
+        assert "behind_subject" in text, label
+        assert "without kashida" in text.lower(), label
+
+    # First-reply 2-line API key hints in all 3 instruction files
+    for label, text in (
+        ("CLAUDE.md", claude_md),
+        ("agent/core_instructions.md", core_md),
+        ("agent/adapters/claude.md", adapter_md),
+    ):
+        assert "GEMINI_API_KEY" in text, label
+        assert "ELEVENLABS_API_KEY" in text, label
+        assert "first reply" in text.lower(), label
+        assert "offline" in text.lower() and "free" in text.lower(), label
+

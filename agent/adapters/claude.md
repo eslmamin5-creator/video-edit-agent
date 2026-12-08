@@ -74,6 +74,18 @@ below is additive, not a replacement.
    `whoosh` mechanically on every word; vary dynamics intentionally, preserve
    rests, and add a properly ducked supportive musical/ambient layer when
    aligned with the reference's spirit.
+6. **Behind-Subject Arabic Kashida:** Use `apply_behind_subject_kashida` /
+   `applyBehindSubjectKashida` for Arabic words in the `behind_subject` layer
+   (2–3 kashida `ـ` between valid left-connecting letters only, anchored at
+   upper head/forehead Y) while keeping bottom captions plain without kashida.
+
+## First-Reply Optional API Keys Hint
+
+When `GEMINI_API_KEY` and `ELEVENLABS_API_KEY` are both missing, add a brief
+**2-line hint** in your first reply (in the user's language) noting that
+`GEMINI_API_KEY` unlocks AI image/scene generation and `ELEVENLABS_API_KEY`
+unlocks ultra-high-accuracy transcription, while confirming that offline
+operation is 100% free without either key.
 
 ## Legacy Creative Path (`--scope legacy` only)
 

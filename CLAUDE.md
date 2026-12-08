@@ -42,3 +42,21 @@ non-negotiable (see `agent/core_instructions.md` and `agent/adapters/claude.md`)
    Never repeat the same `pop`/`whoosh` mechanically on every word without
    dynamic variation or a supportive musical/ambient layer fitting the
    reference's spirit.
+6. **Behind-Subject Arabic Kashida & Forehead Placement:** For any short/medium
+   Arabic word placed in the `behind_subject` layer, stretch it with
+   `apply_behind_subject_kashida` (or `applyBehindSubjectKashida` in
+   `src/arabicKashida.ts`), inserting 2–3 kashida characters (`\u0640` ـ) in the
+   middle strictly between valid left-connecting letters (never after
+   `ا أ إ آ د ذ ر ز و ؤ ء ة ى`) and positioning its Y coordinate at the upper
+   head/forehead band (`behind_subject_typography_layout`, ~18% from top) so
+   letters are not occluded behind the speaker's head. Bottom captions
+   (`public/captions.json`) MUST remain plain without kashida.
+
+## First-Reply Optional API Keys Hint
+
+In your very first reply to the user, when `GEMINI_API_KEY` and
+`ELEVENLABS_API_KEY` are not configured, include a concise **2-line tip** in the
+user's language explaining that adding `GEMINI_API_KEY` enables AI image & scene
+generation and adding `ELEVENLABS_API_KEY` enables ultra-high-accuracy
+transcription — while explicitly reassuring them that the tool runs **100% free
+and fully offline** without either key.

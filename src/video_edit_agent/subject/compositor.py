@@ -181,12 +181,17 @@ def canvas_frames(clip: SegmentedClip, size: tuple[int, int]) -> list[np.ndarray
     width, height = size
     start = clip.frame_times[0]
     duration = len(clip.frame_times) / clip.fps_sampled
+    end_t = start + duration
     with tempfile.TemporaryDirectory() as tmp:
         pattern = str(Path(tmp) / "f_%05d.png")
+        vf = (
+            f"trim=start={start:.6f}:end={end_t:.6f},setpts=PTS-STARTPTS,"
+            f"fps={clip.fps_sampled},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+        )
         result = run(
             [
-                "ffmpeg", "-y", "-ss", str(start), "-t", str(duration), "-i", clip.source_path,
-                "-vf", f"fps={clip.fps_sampled},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
+                "ffmpeg", "-y", "-i", clip.source_path,
+                "-vf", vf,
                 pattern,
             ],
             timeout=180,
@@ -263,11 +268,10 @@ def render_subject_cutout(
     if refine:
         clip = stabilized_clip(clip, output_size)
     track = MaskTrack(clip)
-    duration = end - start
 
     from PIL import Image
 
-    frame_filter = f"fps={output_fps}"
+    frame_filter = f"trim=start={start:.6f}:end={end:.6f},setpts=PTS-STARTPTS,fps={output_fps}"
     if output_size is not None:
         w, h = output_size
         frame_filter += f",scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
@@ -277,7 +281,7 @@ def render_subject_cutout(
         frame_pattern = str(tmp_path / "src_%05d.png")
         extract = run(
             [
-                "ffmpeg", "-y", "-ss", str(start), "-t", str(duration), "-i", str(source_path),
+                "ffmpeg", "-y", "-i", str(source_path),
                 "-vf", frame_filter, frame_pattern,
             ],
             timeout=180,
@@ -432,15 +436,15 @@ def _extract_matte_rgba_frame(matte_video: Path, timestamp: float, out_png: Path
         attempts.append(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
-                "-ss", t_str, "-c:v", "libvpx-vp9", "-i", str(matte_video),
-                "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
+                "-c:v", "libvpx-vp9", "-i", str(matte_video),
+                "-ss", t_str, "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
             ]
         )
     attempts.append(
         [
             "ffmpeg", "-y", "-loglevel", "error",
-            "-ss", t_str, "-i", str(matte_video),
-            "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
+            "-i", str(matte_video),
+            "-ss", t_str, "-frames:v", "1", "-pix_fmt", "rgba", str(out_png),
         ]
     )
     for cmd in attempts:
@@ -502,8 +506,8 @@ def build_matte_edge_qa_sheet(
             src_proc = run(
                 [
                     "ffmpeg", "-y", "-loglevel", "error",
-                    "-ss", f"{src_t:.3f}", "-i", str(source_video),
-                    "-frames:v", "1", str(src_png),
+                    "-i", str(source_video),
+                    "-ss", f"{src_t:.3f}", "-frames:v", "1", str(src_png),
                 ],
                 timeout=60,
             )

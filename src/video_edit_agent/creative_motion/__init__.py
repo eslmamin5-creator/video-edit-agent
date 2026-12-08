@@ -46,4 +46,20 @@ def manifest() -> dict:
     }
 
 
-__all__ = ["PRIORITY_ORDER", "VERSION", "guidance_files", "manifest", "package_dir", "template_dir"]
+from video_edit_agent.creative_motion.arabic_typography import (
+    BehindSubjectTextLayout,
+    apply_behind_subject_kashida,
+    behind_subject_typography_layout,
+)
+
+__all__ = [
+    "PRIORITY_ORDER",
+    "VERSION",
+    "BehindSubjectTextLayout",
+    "apply_behind_subject_kashida",
+    "behind_subject_typography_layout",
+    "guidance_files",
+    "manifest",
+    "package_dir",
+    "template_dir",
+]

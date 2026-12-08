@@ -303,10 +303,15 @@ def make_matte(
     )
     if cut is None:
         raise StudioUnavailable("No usable subject mask was found in that range.")
-    print(f"[matte] Encoding alpha WebM '{out.name}'...", flush=True)
+    print(f"[matte] Encoding alpha WebM '{out.name}' (frame-accurate trim, PTS reset)...", flush=True)
     proc = run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(cut), "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
-         "-b:v", "0", "-crf", "30", str(out)],
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(cut),
+            "-vf", f"trim=start=0:end={duration:.6f},setpts=PTS-STARTPTS",
+            "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+            "-b:v", "0", "-crf", "30", str(out),
+        ],
         timeout=600, env=temp_mod.subprocess_env(_project_temp(workspace)),
     )
     if proc.returncode != 0 or not out.is_file():
@@ -869,20 +874,32 @@ def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Find
                 )
             )
 
-        expected_start_frame = round(start_sec * source_fps)
-        clip_frames = max(1, round((end_sec - start_sec) * source_fps))
+        raw_start_frame = mmeta.get("start_frame")
+        raw_end_frame = mmeta.get("end_frame")
+        expected_start_frame = (
+            int(raw_start_frame)
+            if isinstance(raw_start_frame, (int, float)) and not isinstance(raw_start_frame, bool)
+            else round(start_sec * source_fps)
+        )
+        expected_end_frame = (
+            int(raw_end_frame)
+            if isinstance(raw_end_frame, (int, float)) and not isinstance(raw_end_frame, bool)
+            else round(end_sec * source_fps)
+        )
+        clip_frames = max(1, expected_end_frame - expected_start_frame)
 
         if pl.seq_from is not None and pl.start_from is not None:
             effective_origin = pl.seq_from - pl.start_from
-            if pl.start_from < 0 or abs(effective_origin - expected_start_frame) > 1:
+            if pl.start_from < 0 or effective_origin != expected_start_frame:
                 findings.append(
                     Finding(
                         "error",
                         "MATTE_SYNC_MISMATCH",
                         f"{pl.rel}: matte '{pl.ref}' covers {start_sec:.2f}s..{end_sec:.2f}s "
-                        f"(expected start frame {expected_start_frame} at {source_fps:g}fps), "
+                        f"(expected exact start_frame={expected_start_frame} at {source_fps:g}fps), "
                         f"but placement has Sequence from={pl.seq_from} and startFrom={pl.start_from} "
-                        f"(aligned origin frame {effective_origin}); fix <Sequence from> / startFrom to prevent ghosting.",
+                        f"(aligned origin frame {effective_origin}, drift={effective_origin - expected_start_frame:+d}f); "
+                        "match start_frame exactly with zero frame drift to prevent ghosting.",
                     )
                 )
             active_start = pl.seq_from
@@ -1275,6 +1292,14 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     return out
 
 
+from video_edit_agent.creative_motion.arabic_typography import (
+    BEHIND_SUBJECT_DEFAULT_Y_RATIO,
+    KASHIDA,
+    NON_LEFT_CONNECTING_LETTERS,
+    BehindSubjectTextLayout,
+    apply_behind_subject_kashida,
+    behind_subject_typography_layout,
+)
 from video_edit_agent.creative_motion.workspace import (
     GOOGLE_FONTS_OFL_CATALOG,
     PREFERRED_USER_SFX_KEYWORDS,
@@ -1285,14 +1310,20 @@ from video_edit_agent.creative_motion.workspace import (
 )
 
 __all__ = [
+    "BEHIND_SUBJECT_DEFAULT_Y_RATIO",
     "GOOGLE_FONTS_OFL_CATALOG",
+    "KASHIDA",
     "MATTE_DEFAULT_WIDTH",
     "MATTE_MAX_DURATION_SEC",
+    "NON_LEFT_CONNECTING_LETTERS",
     "PREFERRED_USER_SFX_KEYWORDS",
     "USER_FONTS_DIR_ENV",
     "USER_SFX_DIR_ENV",
+    "BehindSubjectTextLayout",
     "Finding",
     "MatteResult",
+    "apply_behind_subject_kashida",
+    "behind_subject_typography_layout",
     "extract_matte_qa_sheet",
     "frame_range",
     "lint",

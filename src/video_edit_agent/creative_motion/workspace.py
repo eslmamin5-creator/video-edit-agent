@@ -577,17 +577,21 @@ def stage_audio_assets(
             return
         try:
             size = p.stat().st_size
+            if size > _MAX_BRAND_FILE_BYTES:
+                return
+            sha = file_sha(p)
         except OSError:
             return
-        if size > _MAX_BRAND_FILE_BYTES:
-            return
-        sha = file_sha(p)
         content_key = (size, sha)
         if content_key in seen_content:
             return
-        seen_content.add(content_key)
         dest_name = _unique_sfx_dest_name(p, used_names_lower)
-        _place(p, pub_sfx / dest_name)
+        try:
+            _place(p, pub_sfx / dest_name)
+        except OSError:
+            used_names_lower.discard(dest_name.lower())
+            return
+        seen_content.add(content_key)
         entry: dict = {
             "id": f"audio-{len(entries) + 1:02d}",
             "name": p.name,
@@ -862,8 +866,12 @@ def stage_fonts(
             while f"{_safe_name(p.stem)}_{idx}{p.suffix.lower()}".lower() in seen_dest_names:
                 idx += 1
             dest_name = f"{_safe_name(p.stem)}_{idx}{p.suffix.lower()}"
+        try:
+            _place(p, dest_dir / dest_name)
+            staged_sha = file_sha(dest_dir / dest_name)
+        except OSError:
+            return
         seen_dest_names.add(dest_name.lower())
-        _place(p, dest_dir / dest_name)
         entries.append(
             {
                 "family": family,
@@ -872,7 +880,7 @@ def stage_fonts(
                 "source": source,
                 "license": license_label,
                 "status": "staged",
-                "sha": file_sha(dest_dir / dest_name),
+                "sha": staged_sha,
             }
         )
 
@@ -888,6 +896,7 @@ def stage_fonts(
             else []
         )
         if local_hits:
+            before_local = len(entries)
             for font_file in local_hits:
                 _stage_one_font(
                     font_file,
@@ -895,7 +904,8 @@ def stage_fonts(
                     source="user_fonts_library",
                     license_label="user_local_library",
                 )
-            continue
+            if len(entries) > before_local:
+                continue
 
         # 2. Fallback: download OFL font from Google Fonts
         catalog_key = " ".join(_norm_font_tokens(family))

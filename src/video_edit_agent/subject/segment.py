@@ -49,10 +49,11 @@ def _extract_sampled_frames(source_path: Path, start: float, end: float, sample_
 
     with tempfile.TemporaryDirectory() as tmp:
         pattern = str(Path(tmp) / "frame_%05d.png")
+        vf = f"trim=start={start:.6f}:end={end:.6f},setpts=PTS-STARTPTS,fps={sample_fps}"
         result = run(
             [
-                "ffmpeg", "-y", "-ss", str(start), "-t", str(duration), "-i", str(source_path),
-                "-vf", f"fps={sample_fps}", pattern,
+                "ffmpeg", "-y", "-i", str(source_path),
+                "-vf", vf, pattern,
             ],
             timeout=120,
         )
