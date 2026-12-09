@@ -1069,7 +1069,32 @@ def _extra_allowed_text(cdir: Path) -> str:
     return "\n".join(parts)
 
 
-def _production_brief_findings(cdir: Path, ws: Path, meta: dict) -> list[Finding]:
+def _detect_creative_motion_scenes(cdir: Path, ws: Path, sources: list[Path] | None = None) -> list[str]:
+    """Return short labels of active creative_motion scenes found in `moments.json` or `workspace/src/`."""
+    detected: list[str] = []
+    moments_data = moments_mod.load(cdir)
+    if isinstance(moments_data, dict) and moments_data.get("moments"):
+        detected.append(f"{len(moments_data['moments'])} moment(s) in moments.json")
+    src_files = sources if sources is not None else [
+        p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES
+    ]
+    moment_files = [p for p in src_files if "moments" in p.relative_to(ws).parts]
+    if moment_files:
+        detected.append(f"{len(moment_files)} scene file(s) in src/moments/")
+    for p in src_files:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if "<Sequence" in text or "matte/" in text or "sfx/" in text:
+            detected.append(p.relative_to(ws).as_posix())
+            break
+    return detected
+
+
+def _production_brief_findings(
+    cdir: Path,
+    ws: Path,
+    meta: dict,
+    sources: list[Path] | None = None,
+) -> list[Finding]:
     """Technical contract check for `production_brief.md` and `production_brief.json`."""
     from video_edit_agent.creative_motion import production_brief as pb_mod
 
@@ -1078,10 +1103,17 @@ def _production_brief_findings(cdir: Path, ws: Path, meta: dict) -> list[Finding
     findings: list[Finding] = []
 
     if not md_path.is_file():
+        active_scenes = _detect_creative_motion_scenes(cdir, ws, sources)
+        scene_note = (
+            f"creative_motion scenes detected ({', '.join(active_scenes)}), but "
+            if active_scenes
+            else ""
+        )
         findings.append(Finding(
             "warning",
             "missing-production-brief",
-            "edit/creative/production_brief.md has not been compiled (run `videoedit studio compile-brief <video>`)",
+            f"{scene_note}edit/creative/production_brief.md has not been compiled "
+            "(run `videoedit studio compile-brief <video>`)",
         ))
 
     if json_path.is_file():
@@ -1308,10 +1340,10 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
             ))
 
     out += _reference_analysis_findings(cdir)
-    out += _production_brief_findings(cdir, ws, meta)
 
     allowed = _allowed_text(cdir, ws)
     sources = [p for p in sorted((ws / "src").rglob("*")) if p.is_file() and p.suffix in SOURCE_SUFFIXES]
+    out += _production_brief_findings(cdir, ws, meta, sources=sources)
     for p in sources:
         text = p.read_text(encoding="utf-8", errors="replace")
         rel = p.relative_to(ws).as_posix()
@@ -1363,6 +1395,19 @@ from video_edit_agent.creative_motion.arabic_typography import (
     apply_behind_subject_kashida,
     behind_subject_typography_layout,
 )
+from video_edit_agent.creative_motion.production_brief import (
+    compile_production_brief,
+    load_production_brief,
+    render_production_brief_markdown,
+    save_production_brief,
+    validate_production_brief,
+)
+from video_edit_agent.creative_motion.reference_analysis import (
+    load_reference_analysis,
+    prepare_reference_analysis,
+    save_reference_analysis,
+    validate_reference_analysis,
+)
 from video_edit_agent.creative_motion.workspace import (
     GOOGLE_FONTS_OFL_CATALOG,
     PREFERRED_USER_SFX_KEYWORDS,
@@ -1387,11 +1432,20 @@ __all__ = [
     "MatteResult",
     "apply_behind_subject_kashida",
     "behind_subject_typography_layout",
+    "compile_production_brief",
     "extract_matte_qa_sheet",
     "frame_range",
     "lint",
+    "load_production_brief",
+    "load_reference_analysis",
     "make_matte",
+    "prepare_reference_analysis",
     "render",
+    "render_production_brief_markdown",
+    "save_production_brief",
+    "save_reference_analysis",
     "stage_audio_assets",
     "stage_fonts",
+    "validate_production_brief",
+    "validate_reference_analysis",
 ]

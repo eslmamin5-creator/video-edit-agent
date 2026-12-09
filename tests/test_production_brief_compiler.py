@@ -846,3 +846,136 @@ def test_build_workspace_records_path_free_production_brief_manifest(tmp_path, s
         "json": "production_brief.json",
         "present": True,
     }
+
+
+# ---- 11. D04/D05 top-level APIs, scenes table, behind_subject kashida, timed sound_cues & lint ---------------
+
+
+def test_creative_motion_exports_explicit_d04_and_d05_savers_and_renders_full_brief_tables(tmp_path):
+    from video_edit_agent import creative_motion as cm
+
+    env = _stage_lightweight_creative_workspace(tmp_path, with_brief=True, with_moments=True, with_refs=True)
+
+    # D04: explicit top-level saver writes edit/creative/reference_analysis.json
+    ref_doc = {
+        "version": ra.SCHEMA_VERSION,
+        "created_at": "2026-12-09T12:00:00+00:00",
+        "references": [
+            {
+                "ref_id": "ref-01",
+                "name": "ref_video.mp4",
+                "kind": "video",
+                "provider": ra.PROVIDER_LOCAL_FRAMES,
+                "model": None,
+                "fallback_reason": "local_only",
+                "reference_sha256": "a" * 64,
+                "limitations": [],
+                "extracted_frames": [{"path": "refs/frames/ref-01/frame-01.jpg", "time_s": 0.5}],
+                "contact_sheet": "refs/frames/ref-01/sheet.jpg",
+                "created_at": "2026-12-09T12:00:00+00:00",
+                "status": ra.STATUS_PENDING,
+                "analysis": ra.empty_analysis_fields(),
+            }
+        ],
+    }
+    json_path, md_ref_path = cm.save_reference_analysis(env.cdir, ref_doc)
+    assert json_path == env.cdir / "reference_analysis.json" and json_path.is_file()
+    assert md_ref_path == env.cdir / "reference_analysis.md" and md_ref_path.is_file()
+    assert tools.load_reference_analysis(env.cdir)["references"][0]["ref_id"] == "ref-01"
+
+    # D05: compile_production_brief renders Scenes Table, Behind-Subject Kashida + Y, and Sound Cues Timeline
+    beat = _complete_beat("beat-01", start_s=0.0, end_s=2.8)
+    beat["behind_subject"] = [
+        {
+            "text": "المحتوى",
+            "start_s": 0.4,
+            "end_s": 2.4,
+            "matte": "matte/beat1.webm",
+        }
+    ]
+    beat["sound_cues"] = [
+        {
+            "time_s": 0.4,
+            "cue": "soft_whoosh.wav",
+            "volume": 0.2,
+            "purpose": "behind-subject entrance",
+        },
+        {
+            "time_s": 1.6,
+            "cue": "text_tick_soft.wav",
+            "volume": 0.15,
+            "purpose": "keyword emphasis",
+        },
+    ]
+
+    doc = cm.compile_production_brief(
+        env.cdir,
+        beats=[beat],
+        title="Full D05 Production Plan",
+        creative_direction_summary="Editorial depth with kashida behind-subject display and timed SFX.",
+        status=pb.STATUS_COMPLETE,
+        overwrite=True,
+    )
+
+    # Behind-subject enriched with kashida and forehead Y, sound_cues enriched with ceil frame
+    bs = doc["beats"][0]["behind_subject"][0]
+    assert bs["text"] == "المحتوى"
+    assert cm.apply_behind_subject_kashida("المحتوى") == bs["display_text"]
+    assert "\u0640" in bs["display_text"]
+    assert "و\u0640" not in bs["display_text"]
+    assert 0.12 <= bs["y_ratio"] <= 0.28
+    assert bs["y_px"] == round(bs["y_ratio"] * 1920)
+    assert doc["beats"][0]["sound_cues"][0]["frame"] == 12
+
+    # Validated cleanly with require_complete=True
+    issues = cm.validate_production_brief(
+        doc,
+        meta=env.meta,
+        transcript=env.transcript,
+        reference_analysis=cm.load_reference_analysis(env.cdir),
+        require_complete=True,
+    )
+    assert issues == [], issues
+
+    md_path = env.cdir / "production_brief.md"
+    assert md_path.is_file()
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "## Scenes Table" in md_text
+    assert "## Behind-Subject Cues (Kashida & Y Placement)" in md_text
+    assert "## Sound Cues Timeline" in md_text
+    assert bs["display_text"] in md_text
+    assert bs["y_percent"] in md_text
+    assert "soft_whoosh.wav" in md_text
+    assert "`0.4s`" in md_text
+    assert "`12`" in md_text
+
+    # Out-of-bounds sound_cues timing is rejected by validator
+    bad_doc = copy.deepcopy(doc)
+    bad_doc["beats"][0]["sound_cues"][0]["time_s"] = 99.0
+    bad_issues = cm.validate_production_brief(bad_doc, meta=env.meta, require_complete=True)
+    assert any(i.code == "sound-cue-out-of-bounds" for i in bad_issues)
+
+
+def test_lint_warns_missing_production_brief_when_creative_motion_scenes_exist(tmp_path):
+    env = _stage_lightweight_creative_workspace(tmp_path, with_brief=True, with_moments=True, with_refs=False)
+    moments_dir = env.ws / "src" / "moments"
+    moments_dir.mkdir(parents=True, exist_ok=True)
+    (moments_dir / "HookScene.tsx").write_text(
+        'import {Sequence} from "remotion";\nexport const HookScene = () => <Sequence from={0}><div /></Sequence>;\n',
+        encoding="utf-8",
+    )
+
+    findings = tools.lint(env.cdir)
+    missing = [f for f in findings if f.code == "missing-production-brief"]
+    assert missing and missing[0].level == "warning"
+    assert "creative_motion scenes detected" in missing[0].message
+    assert "production_brief.md" in missing[0].message
+
+    # Once compiled via creative_motion.compile_production_brief, warning clears
+    pb.compile_production_brief(
+        env.cdir,
+        beats=[_complete_beat("beat-01", start_s=0.0, end_s=2.8)],
+        status=pb.STATUS_COMPLETE,
+        overwrite=True,
+    )
+    assert not any(f.code == "missing-production-brief" for f in tools.lint(env.cdir))

@@ -51,6 +51,19 @@ from video_edit_agent.creative_motion.arabic_typography import (
     apply_behind_subject_kashida,
     behind_subject_typography_layout,
 )
+from video_edit_agent.creative_motion.production_brief import (
+    compile_production_brief,
+    load_production_brief,
+    render_production_brief_markdown,
+    save_production_brief,
+    validate_production_brief,
+)
+from video_edit_agent.creative_motion.reference_analysis import (
+    load_reference_analysis,
+    prepare_reference_analysis,
+    save_reference_analysis,
+    validate_reference_analysis,
+)
 
 __all__ = [
     "PRIORITY_ORDER",
@@ -58,8 +71,17 @@ __all__ = [
     "BehindSubjectTextLayout",
     "apply_behind_subject_kashida",
     "behind_subject_typography_layout",
+    "compile_production_brief",
     "guidance_files",
+    "load_production_brief",
+    "load_reference_analysis",
     "manifest",
     "package_dir",
+    "prepare_reference_analysis",
+    "render_production_brief_markdown",
+    "save_production_brief",
+    "save_reference_analysis",
     "template_dir",
+    "validate_production_brief",
+    "validate_reference_analysis",
 ]
