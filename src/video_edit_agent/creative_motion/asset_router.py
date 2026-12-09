@@ -42,8 +42,10 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from dotenv import dotenv_values
+
 from video_edit_agent.core import config as config_mod
-from video_edit_agent.core.env_file import resolve_secret
+from video_edit_agent.core.env_file import find_project_env_file, resolve_secret
 from video_edit_agent.creative_motion import frames as frames_mod
 from video_edit_agent.creative_motion import production_brief as pb_mod
 from video_edit_agent.creative_motion import review as review_mod
@@ -861,21 +863,85 @@ def _make_entry(
 # --- single-asset 7-tier router -------------------------------------------------------------
 
 
+def _repo_root() -> Path:
+    """Repository root directory (4 levels up from `src/video_edit_agent/creative_motion/asset_router.py`)."""
+    return Path(__file__).resolve().parents[3]
+
+
+def _read_dotenv_nonblank(env_path: Path) -> dict[str, str]:
+    if not env_path.is_file():
+        return {}
+    try:
+        raw = dotenv_values(env_path)
+    except OSError:
+        return {}
+    return {
+        k.strip(): v.strip()
+        for k, v in raw.items()
+        if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+    }
+
+
+def load_repo_env_fallback(
+    creative_dir: Path | None = None,
+    *,
+    repo_root: Path | None = None,
+) -> list[str]:
+    """Load missing environment variables from video project `.env` or repo-root `.env`.
+
+    Precedence (highest wins):
+      1. Existing non-blank `os.environ`
+      2. Nearest `.env` walking up from `creative_dir` (the video project folder)
+      3. Repository root `.env` (`repo_root / ".env"`)
+
+    Returns ONLY the list of loaded variable names (never secret values).
+    """
+    candidates: list[Path] = []
+    if creative_dir is not None:
+        proj_env = find_project_env_file(Path(creative_dir))
+        if proj_env is not None:
+            candidates.append(proj_env)
+    root_env = (Path(repo_root) if repo_root is not None else _repo_root()) / ".env"
+    if root_env.is_file():
+        try:
+            root_resolved = root_env.resolve()
+            if all(c.resolve() != root_resolved for c in candidates):
+                candidates.append(root_env)
+        except OSError:
+            candidates.append(root_env)
+
+    loaded_keys: list[str] = []
+    for env_file in candidates:
+        for key, value in _read_dotenv_nonblank(env_file).items():
+            existing = os.environ.get(key)
+            if existing is None or not existing.strip():
+                os.environ[key] = value
+                loaded_keys.append(key)
+    return loaded_keys
+
+
 def ai_enrichment_status(
     creative_dir: Path | None = None,
     *,
     allow_gemini: bool = True,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Report whether Gemini AI visual enrichment is available (from env or project `.env`).
+    """Report whether Gemini AI visual enrichment is available (from env, project `.env`, or repo-root `.env`).
 
     Never returns or logs any secret value. Always confirms that generation stays behind
     the explicit human approval gate and retains a clean local fallback when unavailable.
     """
+    if allow_gemini:
+        load_repo_env_fallback(creative_dir, repo_root=repo_root)
     key_in_env_or_cwd = bool(config_mod.get_gemini_key())
     key_in_project = False
     if not key_in_env_or_cwd and creative_dir is not None:
         key_in_project = bool(resolve_secret("GEMINI_API_KEY", start=Path(creative_dir)))
-    key_present = key_in_env_or_cwd or key_in_project
+    key_in_repo = False
+    if not key_in_env_or_cwd and not key_in_project:
+        root_env = (Path(repo_root) if repo_root is not None else _repo_root()) / ".env"
+        key_in_repo = bool(_read_dotenv_nonblank(root_env).get("GEMINI_API_KEY"))
+    key_present = key_in_env_or_cwd or key_in_project or key_in_repo
     available = bool(allow_gemini and gemini_client.is_available())
     return {
         "enabled": available,
@@ -1730,6 +1796,8 @@ def route_assets(
     """Route every asset declared in `production_brief` across the 7-tier priority ladder
     and persist `edit/creative/asset_manifest.json`."""
     cdir = Path(creative_dir)
+    if allow_gemini:
+        load_repo_env_fallback(cdir)
     ws = cdir / "workspace"
     brief_doc = production_brief if production_brief is not None else pb_mod.load_production_brief(cdir)
     brief_sha = _resolve_brief_sha256(cdir, brief_doc)
@@ -2231,6 +2299,7 @@ __all__ = [
     "ai_enrichment_status",
     "asset_manifest_path",
     "load_asset_manifest",
+    "load_repo_env_fallback",
     "make_asset_id",
     "mark_visually_inspected",
     "redact_secrets",

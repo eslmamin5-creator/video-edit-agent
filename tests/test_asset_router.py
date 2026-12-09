@@ -633,6 +633,10 @@ def test_gemini_generation_succeeds_after_present_and_user_quote_approval(tmp_pa
 
 
 def test_missing_gemini_api_key_degrades_gracefully_with_zero_calls(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    empty_repo = tmp_path / "empty_repo"
+    empty_repo.mkdir()
+    monkeypatch.setattr(ar, "_repo_root", lambda: empty_repo)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(gemini_client, "is_available", lambda: False)
     calls: list[int] = []

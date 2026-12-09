@@ -136,6 +136,11 @@ def _matte_size(canvas_w: int, canvas_h: int, width: int | None) -> tuple[int, i
     return w, h
 
 
+def _matte_frame_boundary(seconds: float, fps: float) -> int:
+    """Exact first frame index kept by ffmpeg's `trim=start=<seconds>` filter (ceil with 1e-6 epsilon)."""
+    return max(0, math.ceil(float(seconds) * float(fps) - 1e-6))
+
+
 def _safe_matte_name(name: str) -> str:
     return re.sub(r"[^\w\-]+", "_", name).strip("_") or "matte"
 
@@ -252,8 +257,8 @@ def make_matte(
             "duration_sec": round(duration, 4),
             "source_fps": source_fps,
             "sample_fps": eff_fps,
-            "start_frame": round(float(start) * source_fps),
-            "end_frame": round(float(end) * source_fps),
+            "start_frame": _matte_frame_boundary(start, source_fps),
+            "end_frame": _matte_frame_boundary(end, source_fps),
             "width": size[0],
             "height": size[1],
             "public_name": f"matte/{out.name}",
@@ -565,8 +570,8 @@ def _strip_js_comments(text: str) -> str:
     return "".join(out)
 
 
-def _eval_frame_expr(expr: str, env: dict[str, float]) -> int | None:
-    """Safely evaluate a simple numeric Remotion frame expression (never calls `eval`)."""
+def _eval_float_expr(expr: str, env: dict[str, float]) -> float | None:
+    """Safely evaluate a simple numeric Remotion expression as float (never calls `eval`)."""
     cleaned = expr.strip()
     if not cleaned:
         return None
@@ -623,7 +628,13 @@ def _eval_frame_expr(expr: str, env: dict[str, float]) -> int | None:
         return None
     if not math.isfinite(res):
         return None
-    return round(res)
+    return res
+
+
+def _eval_frame_expr(expr: str, env: dict[str, float]) -> int | None:
+    """Safely evaluate a simple numeric Remotion frame expression (never calls `eval`)."""
+    val = _eval_float_expr(expr, env)
+    return round(val) if val is not None else None
 
 
 def _extract_jsx_prop_expr(attrs: str, prop_name: str) -> str | None:
@@ -730,7 +741,10 @@ class _MattePlacement:
     seq_dur: int | None
     has_seq: bool
     start_from: int | None
+    start_from_expr: str | None
     end_at: int | None
+    playback_rate: float | None
+    playback_rate_expr: str | None
     component: str | None
     active_start: int | None = None
     active_end: int | None = None
@@ -771,10 +785,12 @@ def _current_seq(seq_stack: list[tuple[int | None, int | None]]) -> tuple[int | 
 
 
 def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Finding]:
-    """Detect `MATTE_SYNC_MISMATCH`: matte `<OffthreadVideo>`/`<Video>` start offset mismatch or overlapping mattes."""
+    """Detect `MATTE_SYNC_MISMATCH`: matte `<OffthreadVideo>`/`<Video>` non-zero startFrom, playbackRate
+    mismatch with base video, start offset mismatch, or overlapping mattes."""
     findings: list[Finding] = []
     ws_fps = float(meta.get("fps") or 30.0)
     placements: list[_MattePlacement] = []
+    base_playback_rates: list[float] = []
     # Map component name -> list of `(seq_from, seq_dur)` when mounted inside a `<Sequence>` in another file
     component_mounts: dict[str, list[tuple[int | None, int | None]]] = {}
 
@@ -807,6 +823,12 @@ def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Find
                 if sf_match is None:
                     continue
                 ref = sf_match.group("p").strip().replace("\\", "/").lstrip("./")
+                rate_expr = _extract_jsx_prop_expr(attrs, "playbackRate")
+                rate_val = 1.0 if rate_expr is None else _eval_float_expr(rate_expr, env)
+                if ref == "clean.mp4":
+                    if rate_val is not None:
+                        base_playback_rates.append(rate_val)
+                    continue
                 if not _MATTE_WEBM_RE.match(ref):
                     continue
                 start_from_expr = _extract_jsx_prop_expr(attrs, "startFrom")
@@ -822,13 +844,18 @@ def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Find
                         seq_dur=seq_dur,
                         has_seq=has_seq,
                         start_from=start_from_val,
+                        start_from_expr=start_from_expr,
                         end_at=end_at_val,
+                        playback_rate=rate_val,
+                        playback_rate_expr=rate_expr,
                         component=_enclosing_component(comp_positions, pos),
                     )
                 )
             elif tag[0].isupper() and seq_stack:
                 seq_from, seq_dur, _ = _current_seq(seq_stack)
                 component_mounts.setdefault(tag, []).append((seq_from, seq_dur))
+
+    base_rate = base_playback_rates[0] if base_playback_rates else 1.0
 
     # Expand placements in modular moment components mounted inside a parent <Sequence>
     resolved_placements: list[_MattePlacement] = []
@@ -843,15 +870,51 @@ def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Find
                         seq_dur=parent_dur,
                         has_seq=True,
                         start_from=pl.start_from,
+                        start_from_expr=pl.start_from_expr,
                         end_at=pl.end_at,
+                        playback_rate=pl.playback_rate,
+                        playback_rate_expr=pl.playback_rate_expr,
                         component=pl.component,
                     )
                 )
         else:
             resolved_placements.append(pl)
 
-    # Validate each placement against its sidecar .meta.json
+    # Validate each placement against strict matte rules + sidecar .meta.json
     for pl in resolved_placements:
+        # 1. Strict rule: matte <OffthreadVideo>/<Video> MUST NOT set a non-zero startFrom
+        if pl.start_from_expr is not None and (pl.start_from is None or pl.start_from != 0):
+            findings.append(
+                Finding(
+                    "error",
+                    "MATTE_SYNC_MISMATCH",
+                    f"{pl.rel}: matte '{pl.ref}' sets non-zero startFrom={pl.start_from_expr!r}; "
+                    "matte videos must play from frame 0 inside <Sequence from={start_frame}> with "
+                    "startFrom omitted or 0 to prevent keyframe/frame drift.",
+                )
+            )
+
+        # 2. Strict rule: matte playbackRate MUST match base video playbackRate
+        if pl.playback_rate_expr is not None:
+            if pl.playback_rate is None or abs(pl.playback_rate - base_rate) > 1e-4:
+                findings.append(
+                    Finding(
+                        "error",
+                        "MATTE_SYNC_MISMATCH",
+                        f"{pl.rel}: matte '{pl.ref}' sets playbackRate={pl.playback_rate_expr!r} "
+                        f"which differs from base video playbackRate={base_rate:g}; mismatched playbackRate causes ghosting.",
+                    )
+                )
+        elif abs(1.0 - base_rate) > 1e-4:
+            findings.append(
+                Finding(
+                    "error",
+                    "MATTE_SYNC_MISMATCH",
+                    f"{pl.rel}: matte '{pl.ref}' uses default playbackRate=1 while base video uses "
+                    f"playbackRate={base_rate:g}; mismatched playbackRate causes ghosting.",
+                )
+            )
+
         matte_file = ws / "public" / pl.ref
         meta_file = matte_file.with_suffix(".meta.json")
         mmeta = _load_json_dict(meta_file)
@@ -879,18 +942,18 @@ def _matte_sync_findings(ws: Path, meta: dict, sources: list[Path]) -> list[Find
         expected_start_frame = (
             int(raw_start_frame)
             if isinstance(raw_start_frame, (int, float)) and not isinstance(raw_start_frame, bool)
-            else round(start_sec * source_fps)
+            else _matte_frame_boundary(start_sec, source_fps)
         )
         expected_end_frame = (
             int(raw_end_frame)
             if isinstance(raw_end_frame, (int, float)) and not isinstance(raw_end_frame, bool)
-            else round(end_sec * source_fps)
+            else _matte_frame_boundary(end_sec, source_fps)
         )
         clip_frames = max(1, expected_end_frame - expected_start_frame)
 
         if pl.seq_from is not None and pl.start_from is not None:
             effective_origin = pl.seq_from - pl.start_from
-            if pl.start_from < 0 or effective_origin != expected_start_frame:
+            if pl.start_from == 0 and effective_origin != expected_start_frame:
                 findings.append(
                     Finding(
                         "error",

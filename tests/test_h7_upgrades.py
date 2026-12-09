@@ -251,7 +251,7 @@ def test_lint_matte_sync_mismatch_detects_offset_and_overlap_and_accepts_synced(
 
     main_tsx = ws / "src" / "Main.tsx"
 
-    # 1. Properly synced non-overlapping mattes -> zero MATTE_SYNC_MISMATCH
+    # 1. Properly synced non-overlapping mattes (startFrom omitted or 0) -> zero MATTE_SYNC_MISMATCH
     main_tsx.write_text(
         """
         import {AbsoluteFill, OffthreadVideo, Sequence, staticFile} from "remotion";
@@ -261,8 +261,8 @@ def test_lint_matte_sync_mismatch_detects_offset_and_overlap_and_accepts_synced(
             <Sequence from={90} durationInFrames={90}>
               <OffthreadVideo src={staticFile("matte/beat1.webm")} transparent muted />
             </Sequence>
-            <Sequence from={195} durationInFrames={75}>
-              <OffthreadVideo src={staticFile("matte/beat2.webm")} startFrom={15} transparent muted />
+            <Sequence from={180} durationInFrames={90}>
+              <OffthreadVideo src={staticFile("matte/beat2.webm")} startFrom={0} transparent muted />
             </Sequence>
           </AbsoluteFill>
         );
@@ -392,6 +392,10 @@ def test_ai_visual_enrichment_docs_and_asset_router_behavior(tmp_path: Path, mon
     )
 
     # Case A: GEMINI_API_KEY absent -> clean offline fallback, never silently degrades to SVG vector
+    monkeypatch.chdir(tmp_path)
+    empty_repo = tmp_path / "empty_repo_root"
+    empty_repo.mkdir()
+    monkeypatch.setattr(ar, "_repo_root", lambda: empty_repo)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr(gemini_client, "is_available", lambda: False)
     status_off = ar.ai_enrichment_status(cdir)
@@ -825,4 +829,224 @@ def test_h7_1_kashida_rule_and_first_reply_api_key_hints_in_instructions():
         assert "ELEVENLABS_API_KEY" in text, label
         assert "first reply" in text.lower(), label
         assert "offline" in text.lower() and "free" in text.lower(), label
+
+
+# ---------------------------------------------------------------------------
+# 8. Commit H7.2: ceil start_frame boundary, strict matte lint, repo-root .env fallback
+# ---------------------------------------------------------------------------
+
+
+def test_make_matte_uses_ceil_frame_boundary_for_midpoint_timestamps(tmp_path: Path, monkeypatch):
+    import video_edit_agent.core.media as media_mod
+    import video_edit_agent.subject.compositor as compositor_mod
+    import video_edit_agent.subject.detect as detect_mod
+
+    _cdir, ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=30.0)
+    clean_video = ws / "public" / "clean.mp4"
+    fake_cut = tmp_path / "cut.mov"
+    fake_cut.write_bytes(b"qtrle-mov")
+
+    monkeypatch.setattr(detect_mod, "is_available", lambda: True)
+    monkeypatch.setattr(compositor_mod, "render_subject_cutout", lambda *a, **k: fake_cut)
+    monkeypatch.setattr(
+        media_mod,
+        "run",
+        lambda cmd, **kw: (
+            Path(cmd[-1]).write_bytes(b"vp9-webm"),
+            type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})(),
+        )[1],
+    )
+
+    # 17.95s * 30fps = 538.5 -> round() gives 538 (off by 1 from ffmpeg trim!), ceil(538.5 - 1e-6) gives 539
+    res_mid = tools.make_matte(
+        ws, clean_video, tmp_path / "cache", start=17.95, end=20.95, name="mid_frame", generate_qa=False
+    )
+    meta_mid = json.loads(res_mid.meta_path.read_text(encoding="utf-8"))
+    assert meta_mid["start_frame"] == 539
+    assert meta_mid["end_frame"] == 629
+
+    # Exact integer boundary 3.0s * 30fps = 90.0 -> ceil(90.0 - 1e-6) stays 90 (not 91)
+    res_exact = tools.make_matte(
+        ws, clean_video, tmp_path / "cache", start=3.0, end=6.0, name="exact_frame", generate_qa=False
+    )
+    meta_exact = json.loads(res_exact.meta_path.read_text(encoding="utf-8"))
+    assert meta_exact["start_frame"] == 90
+    assert meta_exact["end_frame"] == 180
+
+
+def test_lint_rejects_nonzero_startfrom_and_mismatched_playback_rate_on_matte(tmp_path: Path):
+    cdir, ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=15.0)
+    _stage_matte_pair(ws, "beat1", start_sec=3.0, end_sec=6.0, source_fps=30.0)
+    main_tsx = ws / "src" / "Main.tsx"
+
+    # 1. Non-zero startFrom on <OffthreadVideo> matte MUST be rejected even if Sequence from - startFrom == 90
+    main_tsx.write_text(
+        """
+        import {AbsoluteFill, OffthreadVideo, Sequence, staticFile} from "remotion";
+        export const Main = () => (
+          <AbsoluteFill>
+            <OffthreadVideo src={staticFile("clean.mp4")} />
+            <Sequence from={105} durationInFrames={75}>
+              <OffthreadVideo src={staticFile("matte/beat1.webm")} startFrom={15} transparent muted />
+            </Sequence>
+          </AbsoluteFill>
+        );
+        """,
+        encoding="utf-8",
+    )
+    findings = [f for f in tools.lint(cdir) if f.code == "MATTE_SYNC_MISMATCH"]
+    assert findings and any("startfrom" in f.message.lower() for f in findings)
+
+    # 2. Non-zero startFrom on <Video> matte MUST also be rejected
+    main_tsx.write_text(
+        """
+        import {AbsoluteFill, Sequence, Video, staticFile} from "remotion";
+        export const Main = () => (
+          <AbsoluteFill>
+            <Video src={staticFile("clean.mp4")} />
+            <Sequence from={90} durationInFrames={90}>
+              <Video src={staticFile("matte/beat1.webm")} startFrom={1} transparent muted />
+            </Sequence>
+          </AbsoluteFill>
+        );
+        """,
+        encoding="utf-8",
+    )
+    findings_vid = [f for f in tools.lint(cdir) if f.code == "MATTE_SYNC_MISMATCH"]
+    assert findings_vid and any("startfrom" in f.message.lower() for f in findings_vid)
+
+    # 3. Mismatched playbackRate on matte vs base video MUST be rejected
+    main_tsx.write_text(
+        """
+        import {AbsoluteFill, OffthreadVideo, Sequence, staticFile} from "remotion";
+        export const Main = () => (
+          <AbsoluteFill>
+            <OffthreadVideo src={staticFile("clean.mp4")} playbackRate={1.0} />
+            <Sequence from={90} durationInFrames={90}>
+              <OffthreadVideo src={staticFile("matte/beat1.webm")} playbackRate={1.25} transparent muted />
+            </Sequence>
+          </AbsoluteFill>
+        );
+        """,
+        encoding="utf-8",
+    )
+    findings_rate = [f for f in tools.lint(cdir) if f.code == "MATTE_SYNC_MISMATCH"]
+    assert findings_rate and any("playbackrate" in f.message.lower() for f in findings_rate)
+
+    # 4. Matching playbackRate and startFrom={0} passes cleanly
+    main_tsx.write_text(
+        """
+        import {AbsoluteFill, OffthreadVideo, Sequence, staticFile} from "remotion";
+        export const Main = () => (
+          <AbsoluteFill>
+            <OffthreadVideo src={staticFile("clean.mp4")} playbackRate={1.0} />
+            <Sequence from={90} durationInFrames={90}>
+              <OffthreadVideo src={staticFile("matte/beat1.webm")} startFrom={0} playbackRate={1.0} transparent muted />
+            </Sequence>
+          </AbsoluteFill>
+        );
+        """,
+        encoding="utf-8",
+    )
+    assert not any(f.code == "MATTE_SYNC_MISMATCH" for f in tools.lint(cdir))
+
+
+def test_asset_router_loads_repo_root_dotenv_fallback_with_proper_precedence(tmp_path: Path, monkeypatch):
+    import os
+
+    fake_repo = tmp_path / "fake_repo"
+    fake_repo.mkdir()
+    repo_key = "AIzaSyRepoRootFallbackKey9876543210"
+    (fake_repo / ".env").write_text(f"GEMINI_API_KEY={repo_key}\n", encoding="utf-8")
+
+    # Separate external video project directory with NO local .env
+    external_project = tmp_path / "external_videos" / "client_video"
+    cdir, _ws = _make_minimal_lint_workspace(external_project, fps=30.0, duration_s=10.0)
+    monkeypatch.chdir(external_project)
+    monkeypatch.setattr(ar, "_repo_root", lambda: fake_repo)
+
+    # Register undo with monkeypatch so teardown always restores original os.environ state
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    # 1. Fallback loads GEMINI_API_KEY from repo_root/.env when absent from os.environ and project folder
+    loaded = ar.load_repo_env_fallback(cdir)
+    assert "GEMINI_API_KEY" in loaded
+    assert repo_key not in loaded  # never returns secret values
+    assert os.environ.get("GEMINI_API_KEY") == repo_key
+
+    # 2. Video project .env takes precedence over repo_root/.env
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    proj_key = "AIzaSyProjectLocalKey1111111111"
+    (external_project / ".env").write_text(f"GEMINI_API_KEY={proj_key}\n", encoding="utf-8")
+    ar.load_repo_env_fallback(cdir)
+    assert os.environ.get("GEMINI_API_KEY") == proj_key
+
+    # 3. Existing os.environ takes precedence over both project .env and repo_root/.env
+    os_key = "AIzaSyOsProcessEnvKey2222222222"
+    monkeypatch.setenv("GEMINI_API_KEY", os_key)
+    loaded_none = ar.load_repo_env_fallback(cdir)
+    assert "GEMINI_API_KEY" not in loaded_none
+    assert os.environ.get("GEMINI_API_KEY") == os_key
+
+    # 4. route_assets() automatically invokes repo-root fallback when video folder has no .env
+    (external_project / ".env").unlink()
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    pb.save_production_brief(
+        cdir,
+        {
+            "version": pb.SCHEMA_VERSION,
+            "status": pb.STATUS_COMPLETE,
+            "created_at": "2026-12-09T00:00:00+00:00",
+            "beats": [
+                {
+                    "beat_id": "beat-01",
+                    "timing": {
+                        "start_s": 0.0,
+                        "end_s": 3.0,
+                        "start_frame": 0,
+                        "end_frame": 90,
+                        "transcript_sync": "مثال",
+                    },
+                    "meaning": "Key visual scene.",
+                    "visual_purpose": "Custom artistic background.",
+                    "medium": "Illustrated scene",
+                    "composition": "Center weighted.",
+                    "speaker_treatment": "Intact.",
+                    "assets": [
+                        {
+                            "name": "repo-env-art",
+                            "required": True,
+                            "usage": "Custom artistic background",
+                            "candidate_source": "gemini_generated",
+                        }
+                    ],
+                    "layering_depth_opacity": "BG -> speaker.",
+                    "color_treatment": "Neutral.",
+                    "motion_choreography": {
+                        "entrance": "Fade",
+                        "build": "Scale",
+                        "hold": "Hold",
+                        "exit": "Out",
+                        "easing_dynamics": "Ease",
+                    },
+                    "sound_cues": "Voice primary.",
+                    "transitions": "Cut.",
+                    "remotion_constraints": "Local only.",
+                    "rejected_shortcuts": ["No generic shapes."],
+                    "scene_acceptance_criteria": ["Clear."],
+                    "on_screen_text": [],
+                    "reference_links": [],
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(gemini_client, "is_available", lambda: bool(os.environ.get("GEMINI_API_KEY")))
+    doc = ar.route_assets(cdir, allow_gemini=True, materialize=True)
+    assert os.environ.get("GEMINI_API_KEY") == repo_key
+    assert doc["assets"][0]["selected_tier"] == ar.TIER_GEMINI_GENERATED
+    assert doc["assets"][0]["status"] == ar.STATUS_PENDING_APPROVAL
+    # Secret must never leak into persisted asset_manifest.json
+    assert repo_key not in ar.asset_manifest_path(cdir).read_text(encoding="utf-8")
+
 
