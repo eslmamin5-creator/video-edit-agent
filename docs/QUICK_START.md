@@ -1,75 +1,70 @@
-# Quick Start (V1.0)
+# Quick Start — Video Edit Agent (`V1.0`)
 
-Full guides: **[User Guide (Markdown)](USER_GUIDE.md) · [English PDF](video-edit-agent-user-guide.pdf) · [دليل المستخدم (Markdown)](USER_GUIDE.ar.md) · [الدليل العربي (PDF)](video-edit-agent-user-guide-ar.pdf)**
+📘 **Full Creator Guides:** **[English Guide (Markdown)](USER_GUIDE.md) · [English Dark PDF](video-edit-agent-user-guide.pdf) · [دليل صانع المحتوى (Markdown)](USER_GUIDE.ar.md) · [الدليل العربي (Dark PDF)](video-edit-agent-user-guide-ar.pdf)**
+🏠 **Storefronts:** **[English README](../README.md) · [الواجهة العربية](../README.ar.md)**
 
-Give `videoedit` a raw video, a script, or a folder of scenes. Your original footage is never modified, spoken Arabic dialect is never translated or formalized, and **nothing renders as a final MP4 without your review and approval** (unless you explicitly ask for a direct surgical cut).
+---
 
-> **No custom fonts or SFX needed:** Drop just your raw video into a folder. If you don't supply custom fonts or sound effects, the agent automatically provides Arabic typography (with smart Behind-Subject Kashida) and balanced sound effects verified for voice clarity.
+## 1. Fastest Start for Creators (Inside Claude Code — Zero CLI Needed)
 
-## 1. Choose the Exact Scope You Need (`Editor`)
+1. **One-time 60-second setup:** Open **Claude Code** on Windows, Mac, or Linux and send:
+
+```text
+Install and set up Video Edit Agent on my machine from:
+https://github.com/eslmamin5-creator/video-edit-agent.git
+
+Use the recommended setup from the repository. Check my system and ask me
+before installing any missing system-level tool (Python, Node.js, or FFmpeg),
+and confirm as soon as the studio is ready to use.
+```
+
+2. **Drop your raw video into a folder** (optional: drop a reference video in `refs/` and your logo/colors in `brand/`. Don't have custom Arabic fonts or SFX? The agent supplies licensed Arabic fonts and balanced sound effects automatically).
+3. **Ask in plain Arabic or English:**
+   - **Clean Cut + Verbatim Dialect Captions:**
+     `نظّف الفيديو ده من السكتات والإعادات، وحط كابشن عربي يحافظ على لهجتي زي ما هي.`
+     *"Clean up pauses and failed retakes, and add synchronized captions keeping my exact spoken dialect."*
+   - **Full Reference-Led Creative Studio Edit (Behind-Subject + 3D-Depth Cards):**
+     `اعمل مونتاج إبداعي للفيديو ده بنفس روح الريفرنس وبهوية البراند، ضيف الكلمات المهمة ورايا وبطاقات 3D متحركة، وافتح لي المعاينة في المتصفح.`
+     *"Create a branded edit matching my reference video's rhythm, place stretched keywords behind me with 3D-depth cards, and open the live browser preview before exporting."*
+4. **Preview & Direct Live:** Scrub the interactive `Remotion Studio` preview in your browser, tweak any second or delete any sentence by its number in chat, and approve to export `edit/final.mp4` (your original video is never modified).
+
+---
+
+## 2. Four Golden Filming Rules for Studio Output
+
+1. **Lock your camera on a tripod** for rock-solid framing and Behind-Subject layers.
+2. **Use clear front lighting and step away from your real background wall** for sharp speaker edges on Windows and Mac.
+3. **Speak key anchor words clearly** so visual entrances and sound accents lock onto your words to the millisecond.
+4. **Hold your open hand steady for ~1 second** whenever you gesture for an icon or callout card to appear above your palm.
+
+---
+
+## 3. Technical Appendix — Direct CLI Quick Reference
 
 ```bash
-# Surgical cleanup (default): cut silences & failed retakes fast, or instant trim without ASR
+# Inspect folder & verify local tools
+videoedit open ./my_project
+videoedit check
+
+# Fast clean cut (silences + failed retakes) or instant head trim
 videoedit edit my_video.mp4 --do cut-pauses,retakes
 videoedit edit my_video.mp4 --cut-first 5
 
-# Content cleanup + RTL Arabic / English captions
+# Clean cut + synchronized RTL Arabic / English captions
 videoedit edit my_video.mp4 --scope content --do cut-pauses,retakes,captions
 
-# Creative Director + Direct Remotion Studio workspace (references + brand + Behind-Subject)
-videoedit edit my_video.mp4 --scope creative --brand my_brand --refs ./refs --request "اعمل مونتاج إبداعي بنفس روح الريفرنس"
-
-# Treatment-board review pipeline (minimal | balanced | dynamic)
-videoedit edit my_video.mp4 --scope legacy --profile balanced --brand my_brand
-```
-
-## 2. Review-First Workflow (`review` → `revise` → `approve` → MP4)
-
-In the Review-First pipeline, the first pass prepares the edit plan and previews **without baking a final export**:
-
-```bash
-# Inspect treatment cards, transcript sentences, and B-roll / edit-plan slots in chat
-videoedit review my_video.mp4
-videoedit review-chat my_video_edit --open
-videoedit review-plan my_video_edit --open
-
-# Approve visual styling and exact on-screen hook copy independently
-videoedit review-approve-visual my_video_edit hook_title
-videoedit review-copy my_video_edit "النص المعتمد على الشاشة" --treatment hook_title
-
-# Request changes in plain Arabic or English, then lock and export
-videoedit revise my_video.mp4 "خفف الزوم وطلّع الهيدر فوق شوية"
-videoedit approve my_video.mp4
-videoedit review-approve my_video_edit
-videoedit edit my_video.mp4 --scope legacy --yes
-```
-
-Use `videoedit undo my_video.mp4` anytime to step back to the previous version.
-
-## 3. Live Browser Preview with `Remotion Studio` (`--scope creative`)
-
-For creative edits (`--scope creative`), preview the composition interactively in your browser before running a full render:
-
-```bash
-videoedit studio status my_video.mp4
-videoedit studio preview my_video.mp4 --open   # opens http://localhost:<port>
+# Full Creative Director + Remotion Studio live browser preview
+videoedit edit my_video.mp4 --scope creative --brand my_brand --refs ./refs --request "Dynamic branded edit matching the reference"
+videoedit studio preview my_video.mp4 --open
 videoedit review summary my_video.mp4
+
+# Undo last step anytime
+videoedit undo my_video.mp4
+
+# Experimental CLI workflows (script-to-video & multi-clip assembly)
+videoedit create my_script.txt --preset reel
+videoedit assemble my_scenes_dir --rough
+videoedit assemble my_scenes_dir --finish
 ```
 
-Scrub frame-by-frame, request adjustments by timestamp, approve moments (`videoedit moment approve`), and once `BLOCKERS: 0` is reached, run the full-review gate (`videoedit full-review allow` → `render` → `present` → `approve --user-quote "..."`) to export `edit/final.mp4`.
-
-## 4. Script (`Creator`) & Multi-Scene (`Assembler`) Quick Commands
-
-```bash
-# Script -> storyboard -> asset plan -> MasterTimeline -> MP4
-videoedit create my_script.txt --style mixed --preset reel --brand my_brand
-
-# Folder of pre-shot scenes -> fast rough cut -> polished film with transitions & loudnorm
-videoedit assemble my_scenes_dir --rough --preserve-order
-videoedit assemble my_scenes_dir --finish --preset landscape
-```
-
-## 5. Filming Tips for Best V1.0 Output
-
-- **Use a tripod / fixed camera** and **step away from the back wall with clean facial lighting** for sharp Behind-Subject speaker isolation.
-- **Leave negative space in the frame or hold an open hand steady for ~1 second** when gesturing so icons and callouts anchor cleanly (V1.0 does not perform Clean Plate room removal, continuous live hand tracking, or heavy 3D physics rendering).
+> *This is Version 1.0 — all-new capabilities are on the way. Follow along for upcoming updates from **Eslam Amin · AI Systems Builder** on [LinkedIn](https://www.linkedin.com/in/eslam-amin-999621344/) and [GitHub](https://github.com/eslmamin5-creator/video-edit-agent).*

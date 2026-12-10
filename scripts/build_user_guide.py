@@ -1,24 +1,26 @@
-"""Build the user-facing PDF guides from docs/USER_GUIDE*.md.
+"""Build the user-facing dark-mode PDF guides from docs/USER_GUIDE.md and docs/USER_GUIDE.ar.md.
 
-Reproducible, documentation-only tooling: this script and its dependencies
-(reportlab, arabic-reshaper, python-bidi) are never imported by the runtime
-pipeline -- install them with ``pip install -e ".[docs]"``.
+Primary renderer: modern HTML5/CSS3 (full RTL Arabic HarfBuzz shaping, side-by-side
+Before/After Visual Proof cards, and V1.0 dark visual identity) printed to PDF via a local
+headless Chromium / Chrome / Microsoft Edge binary.
+Fallback renderer: ReportLab dark-theme builder (preserving offline CI portability and
+unit-tested ``_render_inline`` helpers).
 
 Usage:
-    python scripts/build_user_guide.py              # builds English PDF only (Arabic PDF is locked)
+    python scripts/build_user_guide.py              # builds both English and Arabic dark PDFs
     python scripts/build_user_guide.py --en-only    # builds English PDF only
-    python scripts/build_user_guide.py --force-ar   # builds English PDF + regenerates Arabic PDF
-    python scripts/build_user_guide.py --ar-only --force-ar
-
-Protection rule (V1.0):
-    `docs/video-edit-agent-user-guide-ar.pdf` is locked by default and is
-    NEVER overwritten or regenerated unless `--force-ar` is passed explicitly.
+    python scripts/build_user_guide.py --ar-only    # builds Arabic PDF only
 """
 from __future__ import annotations
 
 import argparse
+import html
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -40,6 +42,7 @@ HEX_TEAL = "#14B8A6"
 HEX_AMBER = "#F59E0B"
 HEX_TEXT_PRIMARY = "#F8FAFC"
 HEX_TEXT_MUTED = "#94A3B8"
+AUTHOR_SIGNATURE = "Eslam Amin · AI Systems Builder"
 
 
 def _fail(message: str) -> None:
@@ -59,8 +62,8 @@ def _require(module_name: str, extra_hint: str = "docs") -> None:
 
 def _system_arabic_font_candidates() -> list[Path]:
     return [
-        Path("C:/Windows/Fonts/arial.ttf"),
         Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/arial.ttf"),
         Path("C:/Windows/Fonts/tahoma.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf"),
@@ -71,7 +74,7 @@ def _system_arabic_font_candidates() -> list[Path]:
 
 
 def _ensure_arabic_font() -> Path:
-    """Return a usable Arabic TTF path (cached OFL font, system font fallback, or one-time download)."""
+    """Return a usable Arabic TTF path (cached OFL font, system font, or one-time download)."""
     FONT_CACHE_DIR.mkdir(exist_ok=True)
     cached = FONT_CACHE_DIR / ARABIC_FONT_NAME
     if cached.exists() and cached.stat().st_size > 0:
@@ -85,67 +88,24 @@ def _ensure_arabic_font() -> Path:
         if cached.stat().st_size == 0:
             raise OSError("downloaded file is empty")
         return cached
-    except Exception as exc:  # noqa: BLE001 - report clearly, don't crash cryptically
+    except Exception as exc:  # noqa: BLE001
         if cached.exists():
             cached.unlink()
         _fail(
             "could not obtain an Arabic-capable font and none is cached or installed locally. "
-            f"Network download failed ({exc}). Fix by either: (1) running "
-            "this script again with network access, or (2) manually placing "
-            f"any Arabic-capable TTF file at {cached}."
+            f"Network download failed ({exc}). Place an Arabic TTF file at {cached}."
         )
     raise AssertionError("unreachable")
 
 
-def _register_unicode_fonts(pdfmetrics, ttfont_cls) -> tuple[str, str, str]:
-    """Register Unicode-capable sans, bold, and monospace TTF fonts when available on the host,
-    falling back cleanly to ReportLab's built-in Helvetica / Courier families."""
-    sans_pairs = [
-        (Path("C:/Windows/Fonts/segoeui.ttf"), Path("C:/Windows/Fonts/segoeuib.ttf")),
-        (Path("C:/Windows/Fonts/arial.ttf"), Path("C:/Windows/Fonts/arialbd.ttf")),
-        (
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-        ),
-    ]
-    mono_candidates = [
-        Path("C:/Windows/Fonts/consola.ttf"),
-        Path("C:/Windows/Fonts/cour.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-    ]
-
-    base_font = "Helvetica"
-    bold_font = "Helvetica-Bold"
-    mono_font = "Courier"
-
-    for reg_path, bold_path in sans_pairs:
-        if reg_path.is_file() and bold_path.is_file():
-            pdfmetrics.registerFont(ttfont_cls("GuideSans", str(reg_path)))
-            pdfmetrics.registerFont(ttfont_cls("GuideSansBold", str(bold_path)))
-            pdfmetrics.registerFontFamily(
-                "GuideSans",
-                normal="GuideSans",
-                bold="GuideSansBold",
-                italic="GuideSans",
-                boldItalic="GuideSansBold",
-            )
-            base_font = "GuideSans"
-            bold_font = "GuideSansBold"
-            break
-
-    for mono_path in mono_candidates:
-        if mono_path.is_file():
-            pdfmetrics.registerFont(ttfont_cls("GuideMono", str(mono_path)))
-            mono_font = "GuideMono"
-            break
-
-    return base_font, bold_font, mono_font
-
-
-# --- Minimal Markdown model -------------------------------------------------
+# --- Minimal Markdown AST ---------------------------------------------------
 
 
 class Block:
+    pass
+
+
+class Divider(Block):
     pass
 
 
@@ -161,7 +121,13 @@ class Paragraph(Block):
 
 
 class BulletList(Block):
-    def __init__(self, items: list[str], *, ordered: bool = False, numbers: list[str] | None = None):
+    def __init__(
+        self,
+        items: list[str],
+        *,
+        ordered: bool = False,
+        numbers: list[str] | None = None,
+    ):
         self.items = items
         self.ordered = ordered
         self.numbers = numbers or [str(k) for k in range(1, len(items) + 1)]
@@ -187,10 +153,23 @@ class Quote(Block):
 _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 _INLINE_SPAN_RE = re.compile(r"\*\*(.+?)\*\*|`([^`]+)`|\*([^*]+?)\*")
 _ORDERED_ITEM_RE = re.compile(r"^(\d+)\.\s+(.+)$")
+_HR_RE = re.compile(r"^-{3,}$|^\*{3,}$|^_{3,}$")
+_PROOF_SLOT_RE = re.compile(r"^`?\[([^\]]+)\]`?\s*(.*)$", re.DOTALL)
 
 
 def _escape_xml(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _shape_arabic(text: str) -> str:
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+
+    return get_display(arabic_reshaper.reshape(text))
+
+
+def _has_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06ff" for ch in text)
 
 
 def _render_inline(
@@ -202,7 +181,7 @@ def _render_inline(
     code_color: str | None = None,
     bold_color: str | None = None,
 ) -> str:
-    """Turn Markdown inline syntax into reportlab markup without corrupting XML tags during bidi shaping."""
+    """Turn Markdown inline syntax into ReportLab markup without corrupting XML tags."""
 
     def shape(segment: str) -> str:
         escaped = _escape_xml(segment)
@@ -231,7 +210,9 @@ def _render_inline(
                 code_text = match.group(2)
                 code_face = arabic_font if _has_arabic(code_text) else code_font
                 if code_color:
-                    out.append(f"<font face='{code_face}' color='{code_color}'>{shape(code_text)}</font>")
+                    out.append(
+                        f"<font face='{code_face}' color='{code_color}'>{shape(code_text)}</font>"
+                    )
                 else:
                     out.append(f"<font face='{code_face}'>{shape(code_text)}</font>")
             elif match.group(3) is not None and not in_italic:
@@ -249,7 +230,8 @@ def _render_inline(
 
 def _is_block_starter(stripped: str) -> bool:
     return (
-        stripped.startswith(("#", ">", "|", "```", "- ", "* "))
+        _HR_RE.match(stripped) is not None
+        or stripped.startswith(("#", ">", "|", "```", "- ", "* "))
         or _ORDERED_ITEM_RE.match(stripped) is not None
     )
 
@@ -260,10 +242,14 @@ def parse_markdown(md_text: str) -> list[Block]:
     i = 0
     n = len(lines)
     while i < n:
-        line = lines[i]
-        stripped = line.strip()
+        stripped = lines[i].strip()
 
         if not stripped:
+            i += 1
+            continue
+
+        if _HR_RE.match(stripped):
+            blocks.append(Divider())
             i += 1
             continue
 
@@ -274,7 +260,7 @@ def parse_markdown(md_text: str) -> list[Block]:
             while i < n and not lines[i].strip().startswith("```"):
                 code_lines.append(lines[i])
                 i += 1
-            i += 1  # skip closing fence
+            i += 1
             blocks.append(CodeBlock(code_lines, lang=lang))
             continue
 
@@ -300,7 +286,10 @@ def parse_markdown(md_text: str) -> list[Block]:
                 table_lines.append(lines[i].strip())
                 i += 1
             rows = [
-                [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", tl.strip("|"))]
+                [
+                    cell.strip().replace(r"\|", "|")
+                    for cell in re.split(r"(?<!\\)\|", tl.strip("|"))
+                ]
                 for tl in table_lines
             ]
             header = rows[0]
@@ -352,21 +341,912 @@ def parse_markdown(md_text: str) -> list[Block]:
     return blocks
 
 
-# --- PDF rendering (V1.0 Dark Visual Identity) ------------------------------
+def _is_before_after_table(tbl: Table) -> bool:
+    if len(tbl.header) != 2 or not tbl.rows:
+        return False
+    h0 = tbl.header[0].lower()
+    h1 = tbl.header[1].lower()
+    is_before = "قبل" in h0 or "before" in h0
+    is_after = "بعد" in h1 or "after" in h1
+    return is_before and is_after
 
 
-def _shape_arabic(text: str) -> str:
-    import arabic_reshaper
-    from bidi.algorithm import get_display
-
-    return get_display(arabic_reshaper.reshape(text))
+# --- Modern HTML5/CSS3 Dark PDF Renderer (Primary) --------------------------
 
 
-def _has_arabic(text: str) -> bool:
-    return any("؀" <= ch <= "ۿ" for ch in text)
+def _find_headless_browser() -> Path | None:
+    env_browser = os.environ.get("VIDEOEDIT_PDF_BROWSER")
+    if env_browser and Path(env_browser).is_file():
+        return Path(env_browser)
+
+    candidates = [
+        Path("C:/Program Files/Google/Chrome/Application/chrome.exe"),
+        Path("C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"),
+        Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+        Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
+        Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+
+    for binary in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "msedge"):
+        found = shutil.which(binary)
+        if found:
+            return Path(found)
+    return None
 
 
-def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str) -> None:
+def _render_html_inline(text: str) -> str:
+    """Convert inline Markdown spans (links, bold, italic, inline code) into safe HTML5."""
+    tokens: list[tuple[str, str]] = []
+
+    def _stash_link(match: re.Match[str]) -> str:
+        label = match.group(1).strip()
+        href = match.group(2).strip()
+        token = f"\x00LINK{len(tokens)}\x00"
+        if href.startswith(("http://", "https://", "mailto:")):
+            safe_href = html.escape(href, quote=True)
+            rendered = f'<a href="{safe_href}" class="md-link">{_render_html_spans(label)}</a>'
+        else:
+            rendered = f'<span class="md-link">{_render_html_spans(label)}</span>'
+        tokens.append((token, rendered))
+        return token
+
+    staged = _LINK_RE.sub(_stash_link, text)
+    rendered_text = _render_html_spans(staged)
+    for token, replacement in tokens:
+        rendered_text = rendered_text.replace(token, replacement)
+    return rendered_text
+
+
+def _render_html_spans(segment: str, *, in_bold: bool = False, in_italic: bool = False) -> str:
+    out: list[str] = []
+    idx = 0
+    for match in _INLINE_SPAN_RE.finditer(segment):
+        if match.start() > idx:
+            out.append(html.escape(segment[idx : match.start()]))
+        if match.group(1) is not None and not in_bold:
+            inner = _render_html_spans(match.group(1), in_bold=True, in_italic=in_italic)
+            out.append(f"<strong>{inner}</strong>")
+        elif match.group(2) is not None:
+            code_txt = html.escape(match.group(2))
+            out.append(f'<code class="inline-code" dir="ltr">{code_txt}</code>')
+        elif match.group(3) is not None and not in_italic:
+            inner = _render_html_spans(match.group(3), in_bold=in_bold, in_italic=True)
+            out.append(f"<em>{inner}</em>")
+        else:
+            out.append(html.escape(match.group(0)))
+        idx = match.end()
+    if idx < len(segment):
+        out.append(html.escape(segment[idx:]))
+    return "".join(out)
+
+
+def _split_proof_cell(cell_text: str) -> tuple[str | None, str]:
+    match = _PROOF_SLOT_RE.match(cell_text.strip())
+    if not match:
+        return None, cell_text.strip()
+    slot_title = match.group(1).strip()
+    remainder = match.group(2).strip()
+    return slot_title, remainder
+
+
+def _clean_proof_heading(raw_header: str) -> str:
+    cleaned = raw_header.replace("🔴", "").replace("🟢", "").strip()
+    return _render_html_inline(cleaned)
+
+
+def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
+    lang = "ar" if rtl else "en"
+    direction = "rtl" if rtl else "ltr"
+    cached_font = FONT_CACHE_DIR / ARABIC_FONT_NAME
+    font_face_css = ""
+    if cached_font.is_file():
+        font_uri = cached_font.resolve().as_uri()
+        font_face_css = f"""
+        @font-face {{
+            font-family: 'NotoNaskhCached';
+            src: url('{font_uri}') format('truetype');
+            font-weight: 100 900;
+            font-style: normal;
+        }}
+        """
+
+    badge_text = (
+        "الإصدار V1.0 · استوديو المونتاج والإخراج الإبداعي المحلي داخل CLAUDE CODE"
+        if rtl
+        else "RELEASE V1.0 · LOCAL AI VIDEO EDITOR & CREATIVE DIRECTOR INSIDE CLAUDE CODE"
+    )
+    proof_ribbon = (
+        "بطاقة إثبات بصري · مقارنة قبل / بعد"
+        if rtl
+        else "VISUAL PROOF SLOT · BEFORE / AFTER COMPARISON"
+    )
+    before_pill = "قبل · BEFORE" if rtl else "BEFORE"
+    after_pill = "بعد · AFTER" if rtl else "AFTER"
+    footer_left = (
+        f"VIDEO EDIT AGENT V1.0 — {title}"
+        if not rtl
+        else f"{title} — VIDEO EDIT AGENT V1.0"
+    )
+
+    body_parts: list[str] = []
+    idx = 0
+    total = len(blocks)
+    while idx < total:
+        block = blocks[idx]
+
+        if isinstance(block, Divider):
+            body_parts.append('<hr class="section-divider" />')
+            idx += 1
+            continue
+
+        if isinstance(block, Heading):
+            if block.level == 1:
+                subtitle_html = ""
+                if (
+                    idx + 1 < total
+                    and isinstance(blocks[idx + 1], Paragraph)
+                    and blocks[idx + 1].text.startswith("*")
+                    and blocks[idx + 1].text.endswith("*")
+                    and not blocks[idx + 1].text.startswith("**")
+                ):
+                    raw_sub = blocks[idx + 1].text.strip("*").strip()
+                    subtitle_html = f'<p class="hero-subtitle">{_render_html_inline(raw_sub)}</p>'
+                    idx += 1
+                body_parts.append(
+                    f"""
+                    <section class="hero-card">
+                        <div class="hero-top-row">
+                            <span class="hero-badge">{html.escape(badge_text)}</span>
+                            <span class="hero-author">{html.escape(AUTHOR_SIGNATURE)}</span>
+                        </div>
+                        <h1 class="hero-title">{_render_html_inline(block.text)}</h1>
+                        {subtitle_html}
+                    </section>
+                    """
+                )
+            elif block.level == 2:
+                body_parts.append(
+                    f"""
+                    <div class="h2-wrap">
+                        <h2 class="section-h2">{_render_html_inline(block.text)}</h2>
+                    </div>
+                    """
+                )
+            else:
+                h_cls = "proof-h3" if (
+                    "دليل بصري" in block.text or "Visual Proof" in block.text
+                ) else "section-h3"
+                body_parts.append(
+                    f'<h3 class="{h_cls}">{_render_html_inline(block.text)}</h3>'
+                )
+            idx += 1
+            continue
+
+        if isinstance(block, Paragraph):
+            is_italic_lead = (
+                block.text.startswith("*")
+                and block.text.endswith("*")
+                and not block.text.startswith("**")
+            )
+            p_cls = "lead-muted" if is_italic_lead else "body-p"
+            body_parts.append(f'<p class="{p_cls}">{_render_html_inline(block.text)}</p>')
+            idx += 1
+            continue
+
+        if isinstance(block, Quote):
+            is_teaser = (
+                "الإصدار الأول" in block.text
+                or "Version 1.0 — all-new" in block.text
+            )
+            q_cls = "quote-card teaser-card" if is_teaser else "quote-card"
+            body_parts.append(
+                f'<blockquote class="{q_cls}">{_render_html_inline(block.text)}</blockquote>'
+            )
+            idx += 1
+            continue
+
+        if isinstance(block, BulletList):
+            is_pitch_trio = (
+                not block.ordered
+                and len(block.items) == 3
+                and (
+                    block.items[0].startswith(("**المشكلة", "**The Problem"))
+                )
+            )
+            if is_pitch_trio:
+                cards_html: list[str] = []
+                tone_classes = ["pitch-problem", "pitch-solution", "pitch-result"]
+                for item_idx, item in enumerate(block.items):
+                    tone = tone_classes[min(item_idx, 2)]
+                    cards_html.append(
+                        f'<div class="pitch-row {tone}">{_render_html_inline(item)}</div>'
+                    )
+                body_parts.append(f'<div class="pitch-stack">{"".join(cards_html)}</div>')
+            elif block.ordered:
+                li_html = []
+                for item_idx, item in enumerate(block.items):
+                    num = block.numbers[item_idx] if item_idx < len(block.numbers) else str(
+                        item_idx + 1
+                    )
+                    li_html.append(
+                        f'<li><span class="step-num">{html.escape(num)}</span>'
+                        f'<div class="li-body">{_render_html_inline(item)}</div></li>'
+                    )
+                body_parts.append(f'<ol class="styled-ol">{"".join(li_html)}</ol>')
+            else:
+                li_html = [
+                    f'<li><span class="bullet-dot"></span>'
+                    f'<div class="li-body">{_render_html_inline(item)}</div></li>'
+                    for item in block.items
+                ]
+                body_parts.append(f'<ul class="styled-ul">{"".join(li_html)}</ul>')
+            idx += 1
+            continue
+
+        if isinstance(block, CodeBlock):
+            lang_key = block.lang.lower().strip()
+            label_map = {
+                "text": "CLAUDE CODE · READY-TO-COPY PROMPT" if not rtl else "رسالة جاهزة للنسخ في CLAUDE CODE",
+                "bash": "TERMINAL · CLI COMMANDS",
+                "powershell": "WINDOWS POWERSHELL",
+            }
+            label = label_map.get(lang_key, "CODE / PROMPT")
+            has_ar_lines = any(_has_arabic(ln) for ln in block.lines)
+            code_dir = "rtl" if (rtl and has_ar_lines and lang_key == "text") else "ltr"
+            escaped_code = "\n".join(html.escape(ln) for ln in block.lines)
+            body_parts.append(
+                f"""
+                <div class="code-card">
+                    <div class="code-header">{html.escape(label)}</div>
+                    <pre class="code-pre" dir="{code_dir}"><code>{escaped_code}</code></pre>
+                </div>
+                """
+            )
+            idx += 1
+            continue
+
+        if isinstance(block, Table):
+            if _is_before_after_table(block):
+                row = (block.rows[0] + ["", ""])[:2]
+                b_slot, b_desc = _split_proof_cell(row[0])
+                a_slot, a_desc = _split_proof_cell(row[1])
+                b_slot_html = (
+                    f'<div class="proof-frame proof-frame-before">'
+                    f'<span class="frame-icon">▣</span>'
+                    f'<span class="frame-caption">{html.escape(b_slot)}</span>'
+                    f"</div>"
+                    if b_slot
+                    else ""
+                )
+                a_slot_html = (
+                    f'<div class="proof-frame proof-frame-after">'
+                    f'<span class="frame-icon">✦</span>'
+                    f'<span class="frame-caption">{html.escape(a_slot)}</span>'
+                    f"</div>"
+                    if a_slot
+                    else ""
+                )
+                body_parts.append(
+                    f"""
+                    <section class="proof-card">
+                        <div class="proof-card-bar">
+                            <span class="proof-ribbon">{html.escape(proof_ribbon)}</span>
+                            <span class="proof-brand">V1.0 STUDIO</span>
+                        </div>
+                        <div class="proof-grid">
+                            <div class="proof-col proof-before">
+                                <div class="proof-col-head">
+                                    <span class="proof-pill pill-before">{html.escape(before_pill)}</span>
+                                    <span class="proof-col-title">{_clean_proof_heading(block.header[0])}</span>
+                                </div>
+                                {b_slot_html}
+                                <p class="proof-desc">{_render_html_inline(b_desc)}</p>
+                            </div>
+                            <div class="proof-col proof-after">
+                                <div class="proof-col-head">
+                                    <span class="proof-pill pill-after">{html.escape(after_pill)}</span>
+                                    <span class="proof-col-title">{_clean_proof_heading(block.header[1])}</span>
+                                </div>
+                                {a_slot_html}
+                                <p class="proof-desc">{_render_html_inline(a_desc)}</p>
+                            </div>
+                        </div>
+                    </section>
+                    """
+                )
+            else:
+                col_count = len(block.header)
+                th_html = "".join(
+                    f"<th>{_render_html_inline(col)}</th>" for col in block.header
+                )
+                tr_list = []
+                for raw_row in block.rows:
+                    norm = (raw_row + [""] * col_count)[:col_count]
+                    tds = "".join(
+                        f"<td>{_render_html_inline(cell)}</td>" for cell in norm
+                    )
+                    tr_list.append(f"<tr>{tds}</tr>")
+                body_parts.append(
+                    f"""
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr>{th_html}</tr></thead>
+                            <tbody>{"".join(tr_list)}</tbody>
+                        </table>
+                    </div>
+                    """
+                )
+            idx += 1
+            continue
+
+        idx += 1
+
+    border_side = "border-right" if rtl else "border-left"
+    align_dir = "right" if rtl else "left"
+
+    return f"""<!DOCTYPE html>
+<html lang="{lang}" dir="{direction}">
+<head>
+<meta charset="utf-8" />
+<title>{html.escape(title)} — Video Edit Agent V1.0</title>
+<style>
+    {font_face_css}
+    @page {{
+        size: A4;
+        margin: 0;
+    }}
+    * {{
+        box-sizing: border-box;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+    }}
+    html, body {{
+        margin: 0;
+        padding: 0;
+        background-color: {HEX_BG_NAVY};
+        color: {HEX_TEXT_PRIMARY};
+        font-family: 'Segoe UI', 'NotoNaskhCached', 'Tahoma', 'Arial', system-ui, sans-serif;
+        font-size: 10pt;
+        line-height: 1.62;
+        direction: {direction};
+        text-align: {align_dir};
+    }}
+    .page-bg {{
+        position: fixed;
+        inset: 0;
+        background: {HEX_BG_NAVY};
+        z-index: -10;
+    }}
+    table.doc-shell {{
+        width: 100%;
+        border-collapse: collapse;
+    }}
+    table.doc-shell > thead > tr > td {{
+        height: 13mm;
+        padding: 0;
+        border: none;
+    }}
+    table.doc-shell > tfoot > tr > td {{
+        height: 15mm;
+        padding: 0 15mm;
+        border: none;
+        vertical-align: middle;
+    }}
+    table.doc-shell > tbody > tr > td.doc-content {{
+        padding: 0 15mm;
+        border: none;
+        vertical-align: top;
+    }}
+    .footer-bar {{
+        border-top: 1px solid {HEX_CARD_BORDER};
+        padding-top: 2.5mm;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 7.8pt;
+        color: {HEX_TEXT_MUTED};
+    }}
+    .footer-sig {{
+        color: {HEX_TEAL};
+        font-weight: 600;
+    }}
+    .hero-card {{
+        background: linear-gradient(145deg, {HEX_CARD_BG} 0%, {HEX_CARD_ALT} 100%);
+        border: 1px solid {HEX_CARD_BORDER};
+        border-top: 3px solid {HEX_TEAL};
+        border-radius: 10px;
+        padding: 15px 18px;
+        margin-bottom: 13px;
+        break-inside: avoid;
+    }}
+    .hero-top-row {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 7px;
+        flex-wrap: wrap;
+    }}
+    .hero-badge {{
+        font-size: 7.6pt;
+        font-weight: 700;
+        letter-spacing: 0.35px;
+        color: {HEX_TEAL};
+        background: rgba(20, 184, 166, 0.12);
+        border: 1px solid rgba(20, 184, 166, 0.35);
+        padding: 2px 9px;
+        border-radius: 999px;
+    }}
+    .hero-author {{
+        font-size: 8pt;
+        font-weight: 600;
+        color: {HEX_AMBER};
+    }}
+    .hero-title {{
+        margin: 0 0 6px 0;
+        font-size: 18.5pt;
+        line-height: 1.3;
+        color: {HEX_TEXT_PRIMARY};
+        font-weight: 800;
+    }}
+    .hero-subtitle {{
+        margin: 0;
+        font-size: 9.4pt;
+        color: {HEX_TEXT_MUTED};
+        line-height: 1.55;
+    }}
+    .section-divider {{
+        border: none;
+        border-top: 1px solid {HEX_CARD_BORDER};
+        margin: 13px 0;
+    }}
+    .h2-wrap {{
+        margin-top: 14px;
+        margin-bottom: 8px;
+        padding-bottom: 5px;
+        border-bottom: 1.5px solid rgba(20, 184, 166, 0.45);
+        break-after: avoid;
+    }}
+    .section-h2 {{
+        margin: 0;
+        font-size: 13.5pt;
+        font-weight: 800;
+        color: {HEX_TEAL};
+        line-height: 1.35;
+    }}
+    .section-h3 {{
+        margin: 11px 0 6px 0;
+        font-size: 10.6pt;
+        font-weight: 700;
+        color: {HEX_AMBER};
+        break-after: avoid;
+    }}
+    .proof-h3 {{
+        margin: 11px 0 6px 0;
+        font-size: 10pt;
+        font-weight: 700;
+        color: {HEX_AMBER};
+        break-after: avoid;
+    }}
+    .body-p {{
+        margin: 0 0 8px 0;
+        color: {HEX_TEXT_PRIMARY};
+        font-size: 9.7pt;
+    }}
+    .lead-muted {{
+        margin: 0 0 8px 0;
+        color: {HEX_TEXT_MUTED};
+        font-size: 9.2pt;
+    }}
+    .md-link {{
+        color: {HEX_TEAL};
+        text-decoration: none;
+        font-weight: 600;
+    }}
+    .inline-code {{
+        font-family: 'Consolas', 'Courier New', monospace;
+        font-size: 8.6pt;
+        color: {HEX_TEAL};
+        background: rgba(20, 184, 166, 0.11);
+        border: 1px solid rgba(20, 184, 166, 0.25);
+        border-radius: 4px;
+        padding: 1px 5px;
+        unicode-bidi: embed;
+    }}
+    .pitch-stack {{
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 8px 0 11px 0;
+        break-inside: avoid;
+    }}
+    .pitch-row {{
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        border-radius: 8px;
+        padding: 7px 11px;
+        font-size: 9.4pt;
+        line-height: 1.55;
+    }}
+    .pitch-problem {{
+        {border_side}: 3px solid {HEX_AMBER};
+    }}
+    .pitch-solution {{
+        {border_side}: 3px solid {HEX_TEAL};
+    }}
+    .pitch-result {{
+        {border_side}: 3px solid #38BDF8;
+        background: rgba(20, 184, 166, 0.06);
+    }}
+    .pitch-row strong {{
+        color: {HEX_TEXT_PRIMARY};
+    }}
+    .pitch-problem strong {{
+        color: {HEX_AMBER};
+    }}
+    .pitch-solution strong {{
+        color: {HEX_TEAL};
+    }}
+    .quote-card {{
+        margin: 9px 0 11px 0;
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        {border_side}: 3.5px solid {HEX_AMBER};
+        border-radius: 8px;
+        padding: 9px 13px;
+        font-size: 9.3pt;
+        color: {HEX_TEXT_PRIMARY};
+        break-inside: avoid;
+    }}
+    .teaser-card {{
+        background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(20, 184, 166, 0.10));
+        border-color: rgba(245, 158, 11, 0.4);
+        text-align: center;
+        font-size: 10pt;
+        font-weight: 700;
+        color: {HEX_AMBER};
+    }}
+    .styled-ul, .styled-ol {{
+        list-style: none;
+        margin: 6px 0 10px 0;
+        padding: 0;
+    }}
+    .styled-ul li, .styled-ol li {{
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        margin-bottom: 6px;
+        font-size: 9.4pt;
+    }}
+    .bullet-dot {{
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: {HEX_TEAL};
+        margin-top: 7px;
+        flex-shrink: 0;
+    }}
+    .step-num {{
+        min-width: 21px;
+        height: 21px;
+        border-radius: 6px;
+        background: rgba(20, 184, 166, 0.16);
+        border: 1px solid rgba(20, 184, 166, 0.45);
+        color: {HEX_TEAL};
+        font-weight: 800;
+        font-size: 8.3pt;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 1px;
+    }}
+    .li-body {{
+        flex: 1;
+    }}
+    .code-card {{
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        {border_side}: 3.5px solid {HEX_TEAL};
+        border-radius: 8px;
+        margin: 8px 0 11px 0;
+        overflow: hidden;
+        break-inside: avoid;
+    }}
+    .code-header {{
+        background: rgba(20, 184, 166, 0.10);
+        border-bottom: 1px solid {HEX_CARD_BORDER};
+        padding: 4px 11px;
+        font-size: 7.5pt;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        color: {HEX_AMBER};
+    }}
+    .code-pre {{
+        margin: 0;
+        padding: 9px 12px;
+        font-family: 'Consolas', 'Segoe UI', monospace;
+        font-size: 8.4pt;
+        line-height: 1.5;
+        color: {HEX_TEXT_PRIMARY};
+        white-space: pre-wrap;
+        word-break: break-word;
+    }}
+    .code-pre[dir="ltr"] {{
+        text-align: left;
+    }}
+    /* Before / After Visual Proof Card */
+    .proof-card {{
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        border-radius: 10px;
+        margin: 9px 0 13px 0;
+        overflow: hidden;
+        break-inside: avoid;
+    }}
+    .proof-card-bar {{
+        background: {HEX_CARD_ALT};
+        border-bottom: 1px solid {HEX_CARD_BORDER};
+        padding: 5px 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }}
+    .proof-ribbon {{
+        font-size: 7.6pt;
+        font-weight: 800;
+        color: {HEX_AMBER};
+        letter-spacing: 0.35px;
+    }}
+    .proof-brand {{
+        font-size: 7.3pt;
+        font-weight: 700;
+        color: {HEX_TEAL};
+    }}
+    .proof-grid {{
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        padding: 10px 12px;
+    }}
+    .proof-col {{
+        border-radius: 8px;
+        padding: 9px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+    }}
+    .proof-before {{
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(245, 158, 11, 0.32);
+    }}
+    .proof-after {{
+        background: rgba(20, 184, 166, 0.08);
+        border: 1px solid rgba(20, 184, 166, 0.48);
+    }}
+    .proof-col-head {{
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }}
+    .proof-pill {{
+        font-size: 7.1pt;
+        font-weight: 800;
+        padding: 1.5px 7px;
+        border-radius: 999px;
+        letter-spacing: 0.3px;
+    }}
+    .pill-before {{
+        background: rgba(245, 158, 11, 0.16);
+        color: {HEX_AMBER};
+        border: 1px solid rgba(245, 158, 11, 0.4);
+    }}
+    .pill-after {{
+        background: rgba(20, 184, 166, 0.18);
+        color: {HEX_TEAL};
+        border: 1px solid rgba(20, 184, 166, 0.5);
+    }}
+    .proof-col-title {{
+        font-size: 8.5pt;
+        font-weight: 700;
+        color: {HEX_TEXT_PRIMARY};
+    }}
+    .proof-frame {{
+        border-radius: 6px;
+        padding: 8px 9px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 7.9pt;
+        font-weight: 600;
+    }}
+    .proof-frame-before {{
+        background: rgba(245, 158, 11, 0.07);
+        border: 1px dashed rgba(245, 158, 11, 0.42);
+        color: {HEX_AMBER};
+    }}
+    .proof-frame-after {{
+        background: rgba(20, 184, 166, 0.11);
+        border: 1px dashed rgba(20, 184, 166, 0.55);
+        color: {HEX_TEAL};
+    }}
+    .frame-icon {{
+        font-size: 10pt;
+        flex-shrink: 0;
+    }}
+    .proof-desc {{
+        margin: 0;
+        font-size: 8.6pt;
+        line-height: 1.52;
+        color: {HEX_TEXT_PRIMARY};
+    }}
+    .proof-before .proof-desc {{
+        color: {HEX_TEXT_MUTED};
+    }}
+    /* Standard Technical Appendix Table */
+    .table-wrap {{
+        margin: 8px 0 12px 0;
+    }}
+    table.data-table {{
+        width: 100%;
+        border-collapse: collapse;
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        border-radius: 8px;
+        overflow: hidden;
+        font-size: 8.4pt;
+    }}
+    table.data-table th {{
+        background: {HEX_CARD_ALT};
+        color: {HEX_TEAL};
+        font-weight: 700;
+        padding: 6px 9px;
+        border-bottom: 1.5px solid {HEX_TEAL};
+        border-left: 1px solid {HEX_CARD_BORDER};
+        border-right: 1px solid {HEX_CARD_BORDER};
+        text-align: {align_dir};
+    }}
+    table.data-table td {{
+        padding: 5.5px 9px;
+        border-top: 1px solid {HEX_CARD_BORDER};
+        border-left: 1px solid {HEX_CARD_BORDER};
+        border-right: 1px solid {HEX_CARD_BORDER};
+        color: {HEX_TEXT_PRIMARY};
+        vertical-align: top;
+    }}
+    table.data-table tbody tr:nth-child(even) td {{
+        background: {HEX_CARD_ALT};
+    }}
+</style>
+</head>
+<body>
+    <div class="page-bg"></div>
+    <table class="doc-shell">
+        <thead><tr><td></td></tr></thead>
+        <tbody>
+            <tr>
+                <td class="doc-content">
+                    {"".join(body_parts)}
+                </td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr>
+                <td>
+                    <div class="footer-bar">
+                        <span>{html.escape(footer_left)}</span>
+                        <span class="footer-sig">{html.escape(AUTHOR_SIGNATURE)}</span>
+                    </div>
+                </td>
+            </tr>
+        </tfoot>
+    </table>
+</body>
+</html>
+"""
+
+
+def _render_pdf_via_browser(
+    blocks: list[Block],
+    output_path: Path,
+    *,
+    rtl: bool,
+    title: str,
+    browser_path: Path,
+) -> bool:
+    html_doc = build_guide_html(blocks, rtl=rtl, title=title)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="videoedit_pdf_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        html_file = tmp_root / ("guide_ar.html" if rtl else "guide_en.html")
+        profile_dir = tmp_root / "browser_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        temp_pdf = tmp_root / "out.pdf"
+        html_file.write_text(html_doc, encoding="utf-8")
+
+        cmd = [
+            str(browser_path),
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-pdf-header-footer",
+            f"--user-data-dir={profile_dir}",
+            f"--print-to-pdf={temp_pdf}",
+            html_file.resolve().as_uri(),
+        ]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        if proc.returncode == 0 and temp_pdf.is_file() and temp_pdf.stat().st_size > 1000:
+            shutil.copyfile(temp_pdf, output_path)
+            return True
+    return False
+
+
+# --- ReportLab Dark-Theme Fallback (for headless CI without Chromium) -------
+
+
+def _register_unicode_fonts(pdfmetrics, ttfont_cls) -> tuple[str, str, str]:
+    sans_pairs = [
+        (Path("C:/Windows/Fonts/segoeui.ttf"), Path("C:/Windows/Fonts/segoeuib.ttf")),
+        (Path("C:/Windows/Fonts/arial.ttf"), Path("C:/Windows/Fonts/arialbd.ttf")),
+        (
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ),
+    ]
+    mono_candidates = [
+        Path("C:/Windows/Fonts/consola.ttf"),
+        Path("C:/Windows/Fonts/cour.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+    ]
+
+    base_font = "Helvetica"
+    bold_font = "Helvetica-Bold"
+    mono_font = "Courier"
+
+    for reg_path, bold_path in sans_pairs:
+        if reg_path.is_file() and bold_path.is_file():
+            pdfmetrics.registerFont(ttfont_cls("GuideSans", str(reg_path)))
+            pdfmetrics.registerFont(ttfont_cls("GuideSansBold", str(bold_path)))
+            pdfmetrics.registerFontFamily(
+                "GuideSans",
+                normal="GuideSans",
+                bold="GuideSansBold",
+                italic="GuideSans",
+                boldItalic="GuideSansBold",
+            )
+            base_font = "GuideSans"
+            bold_font = "GuideSansBold"
+            break
+
+    for mono_path in mono_candidates:
+        if mono_path.is_file():
+            pdfmetrics.registerFont(ttfont_cls("GuideMono", str(mono_path)))
+            mono_font = "GuideMono"
+            break
+
+    return base_font, bold_font, mono_font
+
+
+def render_pdf_reportlab(blocks: list[Block], output_path: Path, *, rtl: bool, title: str) -> None:
+    _require("reportlab")
+    if rtl:
+        _require("arabic_reshaper")
+        _require("bidi", extra_hint="docs")
+
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT, TA_RIGHT
     from reportlab.lib.pagesizes import A4
@@ -383,12 +1263,8 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         Spacer,
         TableStyle,
     )
-    from reportlab.platypus import (
-        Paragraph as RLParagraph,
-    )
-    from reportlab.platypus import (
-        Table as RLTable,
-    )
+    from reportlab.platypus import Paragraph as RLParagraph
+    from reportlab.platypus import Table as RLTable
 
     bg_navy = colors.HexColor(HEX_BG_NAVY)
     card_bg = colors.HexColor(HEX_CARD_BG)
@@ -401,13 +1277,12 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
 
     base_font, bold_font, mono_font = _register_unicode_fonts(pdfmetrics, TTFont)
     align = TA_RIGHT if rtl else TA_LEFT
-    margin = 1.75 * cm
+    margin = 1.65 * cm
     content_width = A4[0] - 2 * margin
 
     font_path = _ensure_arabic_font()
     pdfmetrics.registerFont(TTFont("ArabicBody", str(font_path)))
     arabic_font = "ArabicBody"
-
     if rtl:
         base_font = "ArabicBody"
         bold_font = "ArabicBody"
@@ -416,13 +1291,12 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         return _shape_arabic(text) if rtl and _has_arabic(text) else text
 
     styles = getSampleStyleSheet()
-
-    hero_badge_style = ParagraphStyle(
-        "GuideHeroBadge",
+    badge_style = ParagraphStyle(
+        "GuideBadge",
         parent=styles["BodyText"],
         fontName=bold_font,
-        fontSize=8.5,
-        leading=12,
+        fontSize=8.2,
+        leading=11,
         alignment=align,
         textColor=accent_teal,
         spaceAfter=4,
@@ -431,32 +1305,22 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         "GuideH1",
         parent=styles["Title"],
         fontName=bold_font,
-        fontSize=19,
-        leading=24,
+        fontSize=18,
+        leading=23,
         alignment=align,
         textColor=text_primary,
         spaceAfter=4,
         spaceBefore=0,
     )
-    hero_sub_style = ParagraphStyle(
-        "GuideHeroSub",
-        parent=styles["BodyText"],
-        fontName=base_font,
-        fontSize=9,
-        leading=13,
-        alignment=align,
-        textColor=text_muted,
-        spaceAfter=0,
-    )
     h2_style = ParagraphStyle(
         "GuideH2",
         parent=styles["Heading2"],
         fontName=bold_font,
-        fontSize=13.5,
-        leading=18,
+        fontSize=13,
+        leading=17.5,
         alignment=align,
         textColor=accent_teal,
-        spaceBefore=14,
+        spaceBefore=12,
         spaceAfter=4,
         keepWithNext=True,
     )
@@ -464,11 +1328,11 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         "GuideH3",
         parent=styles["Heading3"],
         fontName=bold_font,
-        fontSize=10.8,
-        leading=15,
+        fontSize=10.4,
+        leading=14.5,
         alignment=align,
         textColor=accent_amber,
-        spaceBefore=10,
+        spaceBefore=9,
         spaceAfter=4,
         keepWithNext=True,
     )
@@ -476,49 +1340,31 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         "GuideBody",
         parent=styles["BodyText"],
         fontName=base_font,
-        fontSize=9.6,
-        leading=14.6,
+        fontSize=9.5,
+        leading=14.4,
         alignment=align,
         textColor=text_primary,
-        spaceAfter=7,
+        spaceAfter=6,
     )
-    muted_body_style = ParagraphStyle(
-        "GuideMutedBody",
+    muted_style = ParagraphStyle(
+        "GuideMuted",
         parent=body_style,
         textColor=text_muted,
-        fontSize=9.0,
-        leading=13.5,
+        fontSize=8.9,
     )
     bullet_style = ParagraphStyle(
         "GuideBullet",
         parent=body_style,
-        leftIndent=0 if rtl else 12,
-        rightIndent=12 if rtl else 0,
-        spaceAfter=4.5,
-    )
-    quote_text_style = ParagraphStyle(
-        "GuideQuoteText",
-        parent=body_style,
-        fontSize=9.3,
-        leading=14.2,
-        textColor=text_primary,
-        spaceAfter=0,
-    )
-    cmd_header_style = ParagraphStyle(
-        "GuideCmdHeader",
-        parent=body_style,
-        fontName=bold_font,
-        fontSize=7.8,
-        leading=10,
-        textColor=accent_amber,
+        leftIndent=0 if rtl else 11,
+        rightIndent=11 if rtl else 0,
         spaceAfter=4,
     )
     cmd_line_style = ParagraphStyle(
         "GuideCmdLine",
         parent=body_style,
         fontName=mono_font,
-        fontSize=8.4,
-        leading=12.4,
+        fontSize=8.3,
+        leading=12.2,
         alignment=TA_LEFT,
         textColor=text_primary,
         spaceAfter=0,
@@ -534,252 +1380,150 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
             bold_color=HEX_AMBER if quote_mode else HEX_TEXT_PRIMARY,
         )
 
-    def render_code_line(raw_line: str) -> str:
-        if not raw_line.strip():
-            return "&nbsp;"
-        leading_spaces = len(raw_line) - len(raw_line.lstrip(" "))
-        indent = "&nbsp;" * leading_spaces
-        content = raw_line.lstrip(" ")
-        escaped = _escape_xml(content)
-        if _has_arabic(escaped):
-            shaped = _shape_arabic(escaped)
-            styled = f"<font face='{arabic_font}'>{shaped}</font>"
-        else:
-            styled = escaped
-        if content.startswith("#"):
-            return f"{indent}<font color='{HEX_TEXT_MUTED}'>{styled}</font>"
-        return f"{indent}{styled}"
-
     story = []
     for block in blocks:
-        if isinstance(block, Heading):
+        if isinstance(block, Divider):
+            story.append(
+                HRFlowable(width="100%", thickness=0.6, color=card_border, spaceBefore=4, spaceAfter=6)
+            )
+        elif isinstance(block, Heading):
             text = fmt_inline(block.text)
             if block.level == 1:
-                badge = RLParagraph(
-                    maybe_shape("GUIDE V1.0 · VIDEO EDIT AGENT — CLAUDE CODE + REMOTION + WHISPER + FFMPEG"),
-                    hero_badge_style,
-                )
-                title_para = RLParagraph(text, h1_style)
-                sub_para = RLParagraph(
-                    maybe_shape("Local-first AI video editing, dialect-preserving Arabic captions, and Review-First Remotion Studio."),
-                    hero_sub_style,
-                )
-                hero_card = RLTable(
-                    [[[badge, title_para, sub_para]]],
+                hero = RLTable(
+                    [
+                        [
+                            [
+                                RLParagraph(maybe_shape(f"V1.0 · {AUTHOR_SIGNATURE}"), badge_style),
+                                RLParagraph(text, h1_style),
+                            ]
+                        ]
+                    ],
                     colWidths=[content_width],
-                    hAlign="RIGHT" if rtl else "LEFT",
                 )
-                hero_card.setStyle(
+                hero.setStyle(
                     TableStyle(
                         [
                             ("BACKGROUND", (0, 0), (-1, -1), card_bg),
                             ("BOX", (0, 0), (-1, -1), 0.8, card_border),
                             ("LINEABOVE", (0, 0), (-1, 0), 2.2, accent_teal),
-                            ("LEFTPADDING", (0, 0), (-1, -1), 14),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 14),
-                            ("TOPPADDING", (0, 0), (-1, -1), 12),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                            ("TOPPADDING", (0, 0), (-1, -1), 10),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
                         ]
                     )
                 )
-                story.append(hero_card)
-                story.append(Spacer(1, 10))
+                story.extend([hero, Spacer(1, 8)])
             elif block.level == 2:
                 story.append(
                     KeepTogether(
                         [
                             RLParagraph(text, h2_style),
-                            HRFlowable(
-                                width="100%",
-                                thickness=1.1,
-                                color=accent_teal,
-                                spaceBefore=0,
-                                spaceAfter=8,
-                            ),
+                            HRFlowable(width="100%", thickness=1.0, color=accent_teal, spaceAfter=6),
                         ]
                     )
                 )
             else:
                 story.append(RLParagraph(text, h3_style))
-
         elif isinstance(block, Paragraph):
-            is_italic_lead = (
+            is_lead = (
                 block.text.startswith("*")
                 and block.text.endswith("*")
                 and not block.text.startswith("**")
             )
-            style = muted_body_style if is_italic_lead else body_style
-            story.append(RLParagraph(fmt_inline(block.text), style))
-
+            story.append(RLParagraph(fmt_inline(block.text), muted_style if is_lead else body_style))
         elif isinstance(block, Quote):
-            q_para = RLParagraph(fmt_inline(block.text, quote_mode=True), quote_text_style)
-            accent_edge = "LINERIGHT" if rtl else "LINEBEFORE"
-            quote_card = RLTable(
-                [[q_para]],
-                colWidths=[content_width],
-                hAlign="RIGHT" if rtl else "LEFT",
-            )
-            quote_card.setStyle(
+            q_tbl = RLTable([[RLParagraph(fmt_inline(block.text, quote_mode=True), body_style)]], colWidths=[content_width])
+            edge = "LINERIGHT" if rtl else "LINEBEFORE"
+            q_tbl.setStyle(
                 TableStyle(
                     [
                         ("BACKGROUND", (0, 0), (-1, -1), card_bg),
                         ("BOX", (0, 0), (-1, -1), 0.7, card_border),
-                        (accent_edge, (0, 0), (0, -1), 2.6, accent_amber),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-                        ("TOPPADDING", (0, 0), (-1, -1), 9),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+                        (edge, (0, 0), (0, -1), 2.5, accent_amber),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                        ("TOPPADDING", (0, 0), (-1, -1), 8),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
                     ]
                 )
             )
-            story.append(quote_card)
-            story.append(Spacer(1, 8))
-
+            story.extend([q_tbl, Spacer(1, 7)])
         elif isinstance(block, BulletList):
-            for idx, item in enumerate(block.items):
+            for idx_item, item in enumerate(block.items):
                 rendered_item = fmt_inline(item)
                 if block.ordered:
-                    num_label = block.numbers[idx] if idx < len(block.numbers) else str(idx + 1)
-                    marker = f"<font color='{HEX_TEAL}'><b>{num_label}.</b></font>"
+                    num_lbl = block.numbers[idx_item] if idx_item < len(block.numbers) else str(idx_item + 1)
+                    marker = f"<font color='{HEX_TEAL}'><b>{num_lbl}.</b></font>"
                 else:
                     marker = f"<font color='{HEX_TEAL}'><b>•</b></font>"
                 line_html = f"{marker} {rendered_item}" if not rtl else f"{rendered_item} {marker}"
                 story.append(RLParagraph(line_html, bullet_style))
-            story.append(Spacer(1, 5))
-
+            story.append(Spacer(1, 4))
         elif isinstance(block, CodeBlock):
-            label_map = {
-                "bash": "CLI COMMANDS",
-                "powershell": "POWERSHELL COMMANDS",
-                "text": "PROMPT / WORKFLOW",
-            }
-            box_label = label_map.get(block.lang.lower(), "COMMANDS")
-            code_html = "<br/>".join(render_code_line(ln) for ln in block.lines)
-            cell_flowables = [
-                RLParagraph(box_label, cmd_header_style),
-                RLParagraph(code_html, cmd_line_style),
-            ]
-            accent_edge = "LINERIGHT" if rtl else "LINEBEFORE"
-            cmd_card = RLTable(
-                [[cell_flowables]],
-                colWidths=[content_width],
-                hAlign="RIGHT" if rtl else "LEFT",
-            )
-            cmd_card.setStyle(
+            code_lines = []
+            for ln in block.lines:
+                esc = _escape_xml(ln) if ln.strip() else "&nbsp;"
+                if _has_arabic(esc):
+                    esc = f"<font face='{arabic_font}'>{_shape_arabic(esc)}</font>"
+                code_lines.append(esc)
+            c_tbl = RLTable([[RLParagraph("<br/>".join(code_lines), cmd_line_style)]], colWidths=[content_width])
+            edge = "LINERIGHT" if rtl else "LINEBEFORE"
+            c_tbl.setStyle(
                 TableStyle(
                     [
                         ("BACKGROUND", (0, 0), (-1, -1), card_bg),
                         ("BOX", (0, 0), (-1, -1), 0.8, card_border),
-                        (accent_edge, (0, 0), (0, -1), 2.6, accent_teal),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                        (edge, (0, 0), (0, -1), 2.5, accent_teal),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
                         ("TOPPADDING", (0, 0), (-1, -1), 8),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
                     ]
                 )
             )
-            story.append(cmd_card)
-            story.append(Spacer(1, 9))
-
+            story.extend([c_tbl, Spacer(1, 8)])
         elif isinstance(block, Table):
             col_count = len(block.header)
-            norm_rows = [
-                (r + [""] * col_count)[:col_count]
-                for r in block.rows
-            ]
-            # Balanced column weights (sqrt-damped so one verbose column never crushes narrow columns)
-            weights = [
-                max(
-                    10.0,
-                    min(
-                        60.0,
-                        float(max([len(block.header[c])] + [len(r[c]) for r in norm_rows] or [1])),
-                    ),
-                )
-                for c in range(col_count)
-            ]
-            total_weight = sum(weights) or float(col_count)
-            col_widths = [content_width * w / total_weight for w in weights]
-
-            header_cell_style = ParagraphStyle(
-                "TableHeaderCell",
-                parent=body_style,
-                fontName=bold_font,
-                fontSize=8.5,
-                leading=11.5,
-                textColor=accent_teal,
-                alignment=align,
-                spaceAfter=0,
-            )
-            primary_cell_style = ParagraphStyle(
-                "TablePrimaryCell",
-                parent=body_style,
-                fontName=base_font,
-                fontSize=8.3,
-                leading=11.8,
-                textColor=text_primary,
-                alignment=align,
-                spaceAfter=0,
-            )
-            secondary_cell_style = ParagraphStyle(
-                "TableSecondaryCell",
-                parent=primary_cell_style,
-                textColor=text_muted,
-            )
-
-            header_cells = [RLParagraph(fmt_inline(c), header_cell_style) for c in block.header]
+            col_widths = [content_width / max(col_count, 1)] * col_count
+            headers = [block.header[1], block.header[0]] if (rtl and col_count == 2) else block.header
+            header_cells = [RLParagraph(fmt_inline(f"**{c}**", quote_mode=True), body_style) for c in headers]
             data = [header_cells]
-            for r in norm_rows:
-                row_cells = []
-                for c_idx, cell_raw in enumerate(r):
-                    c_style = primary_cell_style if c_idx == 0 or col_count <= 2 else secondary_cell_style
-                    if "**" in cell_raw or "`" in cell_raw:
-                        c_style = primary_cell_style
-                    row_cells.append(RLParagraph(fmt_inline(cell_raw), c_style))
-                data.append(row_cells)
-
-            tbl = RLTable(
-                data,
-                colWidths=col_widths,
-                hAlign="RIGHT" if rtl else "LEFT",
-                repeatRows=1,
-            )
+            for raw_row in block.rows:
+                norm = (raw_row + [""] * col_count)[:col_count]
+                cells = [norm[1], norm[0]] if (rtl and col_count == 2) else norm
+                data.append([RLParagraph(fmt_inline(c), body_style) for c in cells])
+            tbl = RLTable(data, colWidths=col_widths, repeatRows=1)
             tbl.setStyle(
                 TableStyle(
                     [
-                        ("BACKGROUND", (0, 0), (-1, 0), card_bg),
+                        ("BACKGROUND", (0, 0), (-1, 0), card_alt),
                         ("LINEBELOW", (0, 0), (-1, 0), 1.1, accent_teal),
-                        ("GRID", (0, 0), (-1, -1), 0.5, card_border),
+                        ("GRID", (0, 0), (-1, -1), 0.6, card_border),
                         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [card_bg, card_alt]),
                         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                        ("TOPPADDING", (0, 0), (-1, -1), 5),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                        ("TOPPADDING", (0, 0), (-1, -1), 6),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                     ]
                 )
             )
-            story.append(tbl)
-            story.append(Spacer(1, 10))
+            story.extend([tbl, Spacer(1, 9)])
 
     def _paint_dark_page(canvas, doc):
         canvas.saveState()
-        # Full-bleed dark navy background (#0B0F19)
         canvas.setFillColor(bg_navy)
         canvas.rect(0, 0, A4[0], A4[1], stroke=0, fill=1)
-
-        # Subtle footer rule + metadata
-        footer_y = 1.15 * cm
+        footer_y = 1.1 * cm
         canvas.setStrokeColor(card_border)
         canvas.setLineWidth(0.6)
         canvas.line(margin, footer_y + 0.35 * cm, A4[0] - margin, footer_y + 0.35 * cm)
-
         canvas.setFont(base_font, 7.8)
         canvas.setFillColor(text_muted)
-        left_label = maybe_shape(f"VIDEO EDIT AGENT V1.0 — {title.upper()}")
-        page_label = f"Page {doc.page}"
-        canvas.drawString(margin, footer_y, left_label)
-        canvas.drawRightString(A4[0] - margin, footer_y, page_label)
+        canvas.drawString(margin, footer_y, maybe_shape(f"VIDEO EDIT AGENT V1.0 — {title}"))
+        canvas.setFillColor(accent_teal)
+        canvas.drawRightString(A4[0] - margin, footer_y, f"{AUTHOR_SIGNATURE} · Page {doc.page}")
         canvas.restoreState()
 
     doc = BaseDocTemplate(
@@ -788,8 +1532,9 @@ def render_pdf(blocks: list[Block], output_path: Path, *, rtl: bool, title: str)
         leftMargin=margin,
         rightMargin=margin,
         topMargin=margin,
-        bottomMargin=1.85 * cm,
-        title=f"video-edit-agent V1.0 — {title}",
+        bottomMargin=1.8 * cm,
+        title=f"Video Edit Agent V1.0 — {title}",
+        author=AUTHOR_SIGNATURE,
     )
     frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="body")
     doc.addPageTemplates([PageTemplate(id="main", frames=[frame], onPage=_paint_dark_page)])
@@ -800,49 +1545,42 @@ def build_guide(md_path: Path, output_path: Path, *, rtl: bool, title: str) -> N
     if not md_path.exists():
         _fail(f"source Markdown file not found: {md_path}")
     blocks = parse_markdown(md_path.read_text(encoding="utf-8"))
-    render_pdf(blocks, output_path, rtl=rtl, title=title)
-    print(f"Built {output_path}")
+    browser = _find_headless_browser()
+    if browser is not None and _render_pdf_via_browser(
+        blocks, output_path, rtl=rtl, title=title, browser_path=browser
+    ):
+        print(f"Built {output_path} (HTML/CSS dark theme via {browser.name})")
+        return
+    render_pdf_reportlab(blocks, output_path, rtl=rtl, title=title)
+    print(f"Built {output_path} (ReportLab dark theme fallback)")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--en-only", action="store_true", help="Build only the English PDF guide.")
-    parser.add_argument("--ar-only", action="store_true", help="Target only the Arabic PDF (requires --force-ar).")
+    parser.add_argument("--ar-only", action="store_true", help="Build only the Arabic PDF guide.")
     parser.add_argument(
         "--force-ar",
         action="store_true",
-        help="Explicitly unlock and regenerate docs/video-edit-agent-user-guide-ar.pdf.",
+        help="Compatibility flag (both English and Arabic PDFs now build by default).",
     )
     args = parser.parse_args()
 
-    _require("reportlab")
-
-    build_en = not args.ar_only
-    ar_pdf_path = DOCS_DIR / "video-edit-agent-user-guide-ar.pdf"
-
-    if build_en:
+    if not args.ar_only:
         build_guide(
             DOCS_DIR / "USER_GUIDE.md",
             DOCS_DIR / "video-edit-agent-user-guide.pdf",
             rtl=False,
-            title="User Guide",
+            title="The Creator's Guide",
         )
 
     if not args.en_only:
-        if args.force_ar:
-            _require("arabic_reshaper")
-            _require("bidi", extra_hint="docs")
-            build_guide(
-                DOCS_DIR / "USER_GUIDE.ar.md",
-                ar_pdf_path,
-                rtl=True,
-                title="دليل المستخدم",
-            )
-        else:
-            print(
-                f"Skipping locked Arabic PDF: {ar_pdf_path} "
-                "(protected by default; pass --force-ar explicitly to regenerate)."
-            )
+        build_guide(
+            DOCS_DIR / "USER_GUIDE.ar.md",
+            DOCS_DIR / "video-edit-agent-user-guide-ar.pdf",
+            rtl=True,
+            title="دليل صانع المحتوى",
+        )
 
 
 if __name__ == "__main__":

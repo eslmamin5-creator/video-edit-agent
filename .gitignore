@@ -71,3 +71,8 @@ Thumbs.db
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/adaptive-visual-creative-director/
+
+# Local-only product vision & decision record (internal agent reference; hidden from GitHub)
+VISION.md
+docs/VISION.md
+
