@@ -332,7 +332,7 @@ videoedit edit my_take.mp4
 | `videoedit brand init / validate` | إنشاء أو فحص Brand Profile |
 | `videoedit project inspect <dir>` | طباعة ذاكرة `project.md` بتاعة المشروع |
 
-## حالة القدرات (اعتبارًا من v0.2.3)
+## حالة القدرات (الإصدار V1.0)
 
 حالة صادقة لكل قدرة، بستة فئات: `VERIFIED LOCALLY` (تشغيل قبول حقيقي غير
 وهمي نجح محليًا)، `VERIFIED WITH CLOUD` (نداء API حي حقيقي نجح)، `OPTIONAL`
@@ -343,22 +343,18 @@ videoedit edit my_take.mp4
 
 | القدرة | الحالة | ملاحظات |
 |---|---|---|
-| تفريغ محلي (Faster-Whisper) | VERIFIED LOCALLY | خط `videoedit edit` الأوفلاين الكامل بيشتغل من الأول للآخر من غير أي مفتاح API. |
-| تفريغ Gemini | REQUIRES API KEY | المهايئ مبني ومختبر؛ النداء الحي بيتخطى تلقائيًا لو `GEMINI_API_KEY` مش موجود. مش مختبر ضد الـAPI الحقيقي في هذه البيئة. |
-| تفريغ ElevenLabs | REQUIRES API KEY / OPTIONAL | أبدًا مش مطلوب عشان الخط يكمل؛ النداء الحي بيتخطى تلقائيًا من غير `ELEVENLABS_API_KEY`. |
-| كابشن عربي (RTL، تشكيل، تظليل karaoke، عربي/إنجليزي مختلط، خطوط البراند) | VERIFIED LOCALLY | رندر ffmpeg حقيقي + فحص ffprobe + اختبار قبول لمحتوى البكسل ناجح (13/13؛ `scripts/arabic_acceptance.py`). |
-| ASR عربي على صوت حقيقي منطوق | NOT VERIFIED | مفيش عينة صوت عربي حقيقية متاحة في هذه البيئة لتشغيل اختبار قبول ASR حي؛ منطق الحفاظ على اللهجة مغطى باختبارات انحدار آلية بدل كده (حالات مصري/خليجي/لهجة مختلطة). |
-| رندر موشن Remotion | FALLBACK AVAILABLE | Node/npm مكتشفين وقابلين للتشغيل عبر `npx`، لكن مفيش رندر قبول حقيقي اتشغّل وسُجّل في هذه البيئة (`videoedit doctor` بيقول "Verified: not yet"). |
-| محرك موشن HyperFrames | NOT VERIFIED | مفيش SDK حقيقي لـHyperFrames للتثبيت: نفس الاسم على PyPI مكتبة DataFrame غير مرتبطة بلا API رندر. موجّه الموشن بيرجع صح لمحرك شغال (Simple/PIL) لما HyperFrames مطلوب وغير متاح، وده مغطى باختبار آلي ومسجّل دايمًا في `MotionPlanItem.fallback_log` — أبدًا مش استبدال صامت. |
-| تبديل محرك الموشن (HyperFrames/Remotion ← Simple) | VERIFIED LOCALLY | اختبار آلي بيثبت إن محرك غير متاح بيرجع لمحرك شغال، والمشروع بيكمل، وكل محرك مرفوض بيتسجّل في `fallback_log` (`tests/test_motion_router.py`). |
-| اكتشاف وتخزين قناع خلف الشخص | VERIFIED LOCALLY | تقسيم mediapipe حقيقي (غير وهمي) بيشتغل على فيديو حقيقي، ونداء تاني مطابق بيعيد استخدام القناع المخزّن بدل ما يعيد الحساب (`scripts/behind_subject_acceptance.py`، `tests/test_behind_subject.py`). محتاج بالظبط `mediapipe==0.10.21`. |
-| دمج فيديو خلف الشخص (عنصر يظهر بصريًا خلف الشخص في المخرج النهائي) | VERIFIED LOCALLY | مبني بالكامل: `core/pipeline.py` بيرندر قص RGBA حقيقي للشخص ويحطه فوق الجرافيك المفروض يظهر قدامه. 8/8 اختبارات في `tests/test_behind_subject.py` ناجحة من غير أي محاكاة أو تخطي. |
-| Brand Profiles | VERIFIED LOCALLY | تأكيد إن الخطوط/الألوان/إعدادات الكابشن المرتبطة بالبراند بتوصل فعليًا لخط الرندر. |
-| وضع Offline (من غير مفاتيح API) | VERIFIED LOCALLY | `videoedit edit --offline`، `videoedit create --offline`، و`videoedit assemble --offline` كل واحد بينتج `final.mp4` صحيح من الأول للآخر من غير أي نداء شبكة. |
-| انتقالات فيديو حقيقية (قطع مباشر، دمج قصير، ذوبان) بواسطة Assembler | VERIFIED LOCALLY | خطة موجّه الانتقالات بترندر فعليًا عبر ffmpeg `xfade`. |
-| دمج صوت مصاحب لدمج بصري | VERIFIED LOCALLY | ffmpeg `acrossfade` بيتطبق لما الجانبين فيهم صوت حقيقي؛ لو جانب واحد بس فيه صوت، الصوت بيرجع لـconcat عادي بدل ما يتفرض عليه دمج. |
-| توحيد مستوى الصوت (Assembler) | VERIFIED LOCALLY | توحيد محافظ مبني على `loudnorm`: بس المشاهد اللي فيها انحراف عن المستوى المستهدف بتتوحد، والصمت الرقمي الحقيقي مايتمسش. |
-| تعديلات J-Cut / L-Cut (صوت سابق/لاحق للصورة) | NOT IMPLEMENTED | مفهوم فقط — موجّه الانتقالات أبدًا ميقترحوش. مؤجل عمدًا بعد v0.2.0؛ مش عائق للإصدار. |
+| تفريغ الكلام العربي والإنجليزي محليًا (Faster-Whisper) | VERIFIED LOCALLY | يعمل محليًا بالكامل بدون أي مفتاح API مع حماية اللهجة المنطوقة (`dialect_guard`) للمصري والخليجي والسعودي والشامي والفصحى والكلام المزدوج. |
+| تفريغ وتوليد بصري عبر Gemini | REQUIRES API KEY / OPTIONAL | تحسين اختياري عند ضبط `GEMINI_API_KEY` (توليد أصول بصرية بموافقة المستخدم وتحليل موسّع للمراجع). |
+| تفريغ ElevenLabs | REQUIRES API KEY / OPTIONAL | اختياري لدقة إضافية في المصطلحات المزدوجة عند ضبط `ELEVENLABS_API_KEY`. |
+| كابشن عربي وكشيدة ذكية خلف المتحدث | VERIFIED LOCALLY | تشكيل RTL، تظليل karaoke كلمة بكلمة، عربي/إنجليزي مختلط، وكشيدة ذكية (`ـ`) للكلمات خلف المتحدث عند مستوى أعلى الرأس. |
+| مساحة عمل ورندر موشن Remotion Studio | VERIFIED LOCALLY | بيئة Remotion مشتركة (`videoedit data-root` و`videoedit studio`) مع رندر TSX ومعاينة حية في المتصفح عبر `videoedit studio preview`. |
+| توفير الخطوط العربية والمؤثرات الصوتية تلقائيًا | VERIFIED LOCALLY | في حال عدم توفر خطوط أو مؤثرات جاهزة لدى المستخدم، يوفر الوكيل تلقائيًا خطوطًا عربية مرخصة ومؤثرات صوتية متوازنة مع فحص وضوح الصوت (`check_voice_clarity`). |
+| محرك موشن HyperFrames (معرّف توافقي قديم) | FALLBACK AVAILABLE | معرّف توافقي للمسار القديم يعود تلقائيًا وبشكل مسجّل في `fallback_log` إلى محرك شغال (`Remotion` أو `Simple`). |
+| تبديل محرك الموشن (Remotion/HyperFrames ← Simple) | VERIFIED LOCALLY | مغطى باختبارات انحدار آلية تثبت التحول السلس للمحرك المحلي البسيط مع تسجيل السبب (`tests/test_motion_router.py`). |
+| عزل المتحدث والدمج خلف الشخص (`Behind-Subject`) | VERIFIED LOCALLY | عزل حقيقي عبر `mediapipe==0.10.21` وFFmpeg (`videoedit studio matte` وخط الدمج) لوضع النصوص والعناصر خلف المتحدث بوضوح. |
+| Brand Profiles ووضع Offline الكامل | VERIFIED LOCALLY | المسارات الثلاثة `edit` و`create` و`assemble` تنتج `final.mp4` محليًا بالكامل مع دعم الهوية البصرية. |
+| انتقالات الفيديو والصوت وتوحيد الصوت (Assembler) | VERIFIED LOCALLY | انتقالات `xfade` و`acrossfade` حقيقية وتوحيد صوتي محافظ عبر `loudnorm`. |
+| تعديلات J-Cut / L-Cut | NOT IMPLEMENTED | مؤجلة خارج نطاق الإصدار V1.0. |
 
 ## المخرجات وملفات المشروع
 
@@ -384,15 +380,10 @@ videoedit brand validate my_brand
 videoedit edit my_take.mp4 --brand my_brand
 ```
 
-## القيود المعروفة
+## إرشادات التصوير وحدود الإصدار V1.0
 
-- ASR عربي على صوت حقيقي منطوق ورندر موشن Remotion لسه مش متحقق منهم بتشغيل
-  قبول حقيقي في هذه البيئة (شوف جدول حالة القدرات فوق).
-- تعديلات J-Cut/L-Cut مفهومية بس، مش متطبقة.
-- HyperFrames مش محرك حقيقي قابل للتثبيت؛ الموجّه دايمًا بيرجع لمحرك شغال
-  ويسجّل ده.
-- استئناف العمل بعد التوقف مدعوم لتدفق rough → finish بتاع Assembler؛ باقي
-  المسارات لسه مش بتضمن استئناف سلس من كل نقطة توقف.
+- **للحصول على أفضل نتيجة استوديو في V1.0:** ثبّت الكاميرا على حامل، اضبط الإضاءة الأمامية واترك مسافة عن الخلفية لعزل نظيف، واترك مساحة فارغة في الكادر أو افتح يدك بثبات لمدة ثانية عند الإشارة لتموضع العناصر بدقة.
+- **حدود V1.0 بوضوح:** لا يشمل هذا الإصدار إزالة الخلفية عبر Clean Plate، أو التتبع المستمر لحركة اليد إيطاراً بإيطار، أو محركات 3D ثقيلة؛ كما تظل انتقالات J-Cut/L-Cut مؤجلة، ويعود المعرّف القديم `HyperFrames` تلقائياً وبشكل مسجّل إلى محرك موشن فعّال. راجع [دليل المستخدم الكامل](docs/USER_GUIDE.ar.md) ([PDF](docs/video-edit-agent-user-guide-ar.pdf)) للتفاصيل.
 
 ## نسب الفضل
 

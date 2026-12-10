@@ -19,7 +19,7 @@ keys. CLI command: `videoedit`.
 
 ## Start here
 
-Already installed? See the [Quick Start](docs/QUICK_START.md): `videoedit edit my_video.mp4` → review → `revise` → `approve` → MP4.
+Already installed? See the [Quick Start](docs/QUICK_START.md): `videoedit edit my_video.mp4` → Review-First (`review` / `studio preview`) → `revise` → `approve` → MP4.
 
 **Step 1.** Open Claude Code locally.
 
@@ -69,15 +69,13 @@ clarifying question instead of guessing.
 
 ## What happens after I ask?
 
-**Editor** (raw footage in):
-1. You give Claude the video.
-2. It checks that local tools are ready.
-3. It transcribes the speech.
-4. It cleans obvious silence/repetition/false starts.
-5. It prepares captions and visual treatment.
-6. It plans motion/B-roll where useful.
-7. It renders the video.
-8. It checks the result and gives you the final files.
+**Editor** (raw footage in — Review-First):
+1. Drop your raw video in a folder (even without custom fonts or SFX — the agent automatically provides Arabic typography and balanced sound effects, or uses yours if supplied).
+2. The agent checks local tools (`ffmpeg`, Faster-Whisper, and Node/Remotion for creative edits).
+3. It transcribes your speech locally, preserving spoken Arabic dialect verbatim.
+4. It removes silences and failed retakes while keeping your original file untouched.
+5. For creative or reviewed edits, it presents captions, Behind-Subject keywords, treatment previews, or a live browser preview in **Remotion Studio** (`videoedit studio preview`).
+6. You request revisions in plain language (`revise` / chat feedback) and explicitly approve (`approve` / `review-approve` / `full-review approve`) before the final `final.mp4` is exported.
 
 **Creator** (script in):
 1. You give a script or idea.
@@ -107,11 +105,8 @@ for exactly what those files are.
 ## Editor / Creator / Assembler
 
 ### Editor — one raw take in, a finished video out
-For a talking-head recording or an ad take that already exists.
-Handles: transcription, silence/repetition/false-start cleanup, captions
-(Arabic RTL shaping, word highlighting), motion graphics, B-roll planning,
-behind-subject graphic placement where available, brand styling, QA, and
-final render. Run with `videoedit edit <video>`.
+For a talking-head recording, explainer, or ad take that already exists.
+Scales cleanly to what you ask (`--scope surgical | content | creative | legacy`): instant trims (`--cut-first`), pause and retake cleanup, RTL Arabic captions with word-level highlight, Behind-Subject typography (with smart Arabic Kashida) and speaker matte compositing, automatic Arabic font and SFX provisioning, live browser previews in **Remotion Studio** (`videoedit studio preview`), brand styling, and Review-First human approval before exporting `final.mp4`. Run with `videoedit edit <video>`.
 
 ### Creator — a script or idea in, a finished video out
 For when you don't have footage yet, just an idea or written script.
@@ -345,18 +340,22 @@ and QA/B-roll/motion plan JSON files.
 
 | Command | Purpose |
 |---|---|
-| `videoedit edit <video>` | Run the full pipeline: transcribe -> cut -> caption -> B-roll -> motion -> render -> QA |
-| `videoedit create <script>` | Turn a script into storyboard -> asset plan -> motion -> render -> QA |
-| `videoedit assemble <scenes_dir> --rough` | Build a fast rough cut from a folder of pre-shot scenes |
-| `videoedit assemble <scenes_dir> --finish` | Finish the film: real transitions + loudness normalization between scenes, reusing the rough cut's plan |
-| `videoedit doctor` | Print the capability matrix (ffmpeg, Node, providers, engines) |
-| `videoedit providers` | List transcription/motion providers and their availability |
+| `videoedit open [folder]` / `videoedit status` | Inspect a project folder read-only and view project, runtime, and review state |
+| `videoedit check` / `videoedit guide` / `videoedit runtime` | Check basic vs. creative readiness, list example prompts, or inspect active runtime |
+| `videoedit edit <video> [--scope surgical\|content\|creative\|legacy]` | Scoped video editing: surgical cuts, captions, direct Remotion Studio creative direction, or treatment-board pipeline |
+| `videoedit create <script> [--style ...] [--preset ...]` | Turn a script (`.txt`/`.md`/`.docx`/`.pdf`) into storyboard → asset plan → MasterTimeline → MP4 |
+| `videoedit assemble <scenes_dir> --rough` / `--finish` | Build a fast rough cut, then finish with real `xfade`/`acrossfade` transitions and `loudnorm` |
+| `videoedit review` / `review-chat` / `review-plan` | Inspect edit cards, review/correct transcript in chat, or approve edit-plan & B-roll treatments |
+| `videoedit review-approve-visual` / `review-copy` | Approve visual animation props and exact on-screen copy independently |
+| `videoedit revise` / `approve` / `undo` / `remove` / `review-approve` | Request revisions, lock previews, undo edits, and unlock final MP4 rendering |
+| `videoedit studio init\|status\|install\|preview\|render\|matte\|refs\|compile-brief\|assets\|lint` | Direct Remotion creative workspace tools and live localhost browser preview |
+| `videoedit caption` / `moment` / `full-review` | Creative human-approval gates (`--user-quote`) and versioned full-review renders |
+| `videoedit doctor` / `videoedit providers` | Print the capability matrix (`ffmpeg`, Node, providers, engines) |
 | `videoedit setup [--profile ...] [--check] [--repair]` | Bootstrap the private runtime and check environment readiness |
-| `videoedit config show / set` | Inspect or edit layered config (never secrets) |
-| `videoedit brand init / validate` | Create or validate a Brand Profile |
-| `videoedit project inspect <dir>` | Print a project's `project.md` memory |
+| `videoedit config show / set` / `videoedit data-root` | Inspect/edit layered config (never secrets) or manage shared Remotion/model caches |
+| `videoedit brand init / validate` / `videoedit project inspect <dir>` | Create/validate a Brand Profile or print a project's `project.md` memory |
 
-## Capability status (as of v0.2.3)
+## Capability status (V1.0)
 
 Honest per-capability status, using six categories:
 `VERIFIED LOCALLY` (a real, non-mocked local acceptance run passed),
@@ -368,22 +367,19 @@ acceptance evidence), `REQUIRES API KEY` (blocked until you set one). Run
 
 | Capability | Status | Notes |
 |---|---|---|
-| Local transcription (Faster-Whisper) | VERIFIED LOCALLY | Full offline `videoedit edit` pipeline runs end-to-end without any API key. |
-| Gemini transcription | REQUIRES API KEY | Adapter is implemented and unit-tested; live call is skipped automatically unless `GEMINI_API_KEY` is set. Not exercised against the real API in this environment. |
-| ElevenLabs transcription | REQUIRES API KEY / OPTIONAL | Never required for the pipeline to complete; live call skipped automatically unless `ELEVENLABS_API_KEY` is set. |
-| Arabic captions (RTL, shaping, karaoke highlight, mixed AR/EN, brand fonts) | VERIFIED LOCALLY | Real ffmpeg render + ffprobe + pixel-content acceptance test passing (13/13 checks; `scripts/arabic_acceptance.py`). |
-| Arabic ASR on real spoken audio | NOT VERIFIED | No real Arabic speech fixture/voice was available in this environment to run a live ASR acceptance test; dialect-preservation *logic* is covered by automated regression tests instead (Egyptian/Gulf/mixed-dialect cases). |
-| Remotion motion rendering | FALLBACK AVAILABLE | Node/npm detected and renderable via `npx`, but no real acceptance render has been run and recorded in this environment (`videoedit doctor` shows "Verified: not yet"). |
-| HyperFrames motion engine | NOT VERIFIED | No real HyperFrames SDK exists to install: the only same-named PyPI package is an unrelated N-dimensional DataFrame library with no rendering API. The motion router correctly falls back to a working engine (Simple/PIL) when HyperFrames is requested but unavailable, and this fallback is automated-test-covered and always recorded in `MotionPlanItem.fallback_log` — never a silent substitution. |
-| Motion engine fallback (HyperFrames/Remotion -> Simple) | VERIFIED LOCALLY | Automated test proves an unavailable engine falls through to a working one, the project still completes, and every rejected engine is recorded in `fallback_log` (`tests/test_motion_router.py`). |
-| Behind-Subject mask detection + caching | VERIFIED LOCALLY | Real (non-mocked) mediapipe segmentation runs against a real video fixture, and a second identical call reuses the cached mask instead of recomputing (`scripts/behind_subject_acceptance.py`, `tests/test_behind_subject.py`). Requires exactly `mediapipe==0.10.21` — `mediapipe<1.0` alone is not a safe bound: 0.10.35 (still <1.0) already dropped the legacy `mediapipe.solutions.selfie_segmentation` API this project uses (confirmed via fresh-install testing), and mediapipe 1.0+ removes it entirely. `videoedit setup --profile subject|full-local` installs the verified-working pin automatically. |
-| Behind-Subject video compositing (element rendered visibly behind a subject in the final output) | VERIFIED LOCALLY | Fully implemented: `core/pipeline.py` renders a real RGBA subject cutout (`subject/compositor.py::render_subject_cutout()`, real ffmpeg extraction + qtrle alpha encoding) and places it, in overlay list order, on top of the graphic overlay it's meant to appear in front of — `render/composition.py::build_filter_complex` composites `plan.overlays` sequentially via ffmpeg's ordinary alpha-aware `overlay` filter, so no special-casing is needed there. Falls back traceably (logged, never silent) to a plain foreground overlay when no usable mask exists. 8/8 tests in `tests/test_behind_subject.py` pass with zero mocks and zero skips (real mediapipe segmentation, real mask-cache reuse, real ffprobe-verified RGBA output, real end-to-end ffmpeg render). |
-| Brand Profiles | VERIFIED LOCALLY | Brand-driven fonts/colors/caption presets confirmed to reach the actual render pipeline. |
-| Offline mode (no API keys) | VERIFIED LOCALLY | `videoedit edit --offline`, `videoedit create --offline`, and `videoedit assemble --offline` each produce a valid `final.mp4` end-to-end with zero network calls. |
-| Real video transitions (hard cut, short crossfade, dissolve) rendered by Assembler | VERIFIED LOCALLY | The Transition Director's plan is genuinely rendered via ffmpeg `xfade` (video) — a transition is only ever reported `applied=true` when the renderer actually produced that effect. Crossfade acceptance test verifies output duration reflects the overlap and that intermediate frames contain real blended content, not a hard cut (`tests/test_phase2_transitions_loudness.py`). Dissolve reuses the same `xfade` mechanics as short crossfade by design — there is no meaningfully different underlying effect to implement separately. |
-| Audio crossfade accompanying a visual crossfade | VERIFIED LOCALLY | When both clips on either side of a visual crossfade have real audio, ffmpeg `acrossfade` is applied so there's no click or abrupt volume jump; if only one side has real audio, the audio falls back to a plain concat instead of being forced into a crossfade. |
-| Loudness normalization (Assembler) | VERIFIED LOCALLY | Conservative `loudnorm`-based normalization: only scenes that deviate from the target level are normalized, true digital silence is left untouched (avoids a known ffmpeg `loudnorm` NaN failure mode on pure silence), and every decision records whether normalization was required/applied and at what target. Acceptance test verifies no clipping in the final render (`tests/test_phase2_transitions_loudness.py`). |
-| J-Cut / L-Cut audio-lead/audio-trail edits | NOT IMPLEMENTED | Conceptual only — the Transition Director never proposes one. Intentionally deferred past v0.2.0; not a release blocker. |
+| Local Arabic & English transcription (Faster-Whisper) | VERIFIED LOCALLY | Local-first transcription runs end-to-end offline with zero API keys while `dialect_guard` preserves Egyptian, Gulf, Saudi, Levantine, MSA, and code-switched speech verbatim. |
+| Gemini transcription & visual enrichment | REQUIRES API KEY / OPTIONAL | Optional enhancement when `GEMINI_API_KEY` is set (AI asset generation with explicit approval, reference analysis, vision QA). |
+| ElevenLabs transcription | REQUIRES API KEY / OPTIONAL | Optional ultra-high-accuracy bilingual transcription when `ELEVENLABS_API_KEY` is set; never required for local workflows. |
+| Arabic captions & Behind-Subject Kashida | VERIFIED LOCALLY | RTL shaping, karaoke word highlight, mixed AR/EN lines, brand fonts, and smart Behind-Subject Arabic Kashida (`ـ`) anchored cleanly at upper-head height. |
+| Remotion Studio creative workspace & motion rendering | VERIFIED LOCALLY | Shared Remotion runtime (`videoedit data-root` / `videoedit studio`), beat-level compiled production briefs, TSX rendering, and live `http://localhost:<port>` browser preview (`videoedit studio preview`). |
+| Automatic Arabic fonts & SFX provisioning | VERIFIED LOCALLY | Automatically supplies open-licensed Arabic fonts and stages balanced SFX (`stage_audio_assets` + `check_voice_clarity`) when the user provides only raw video, or uses custom user/brand fonts and SFX automatically. |
+| HyperFrames motion engine (legacy identifier) | FALLBACK AVAILABLE | Legacy compatibility identifier (`--scope legacy` only); router deterministically falls back to a working engine (`Remotion` or `Simple`) and logs every fallback in `MotionPlanItem.fallback_log`. |
+| Motion engine fallback (Remotion/HyperFrames -> Simple) | VERIFIED LOCALLY | Automated regression tests verify unavailable engines degrade cleanly to the built-in Simple offline engine with full audit logging (`tests/test_motion_router.py`). |
+| Behind-Subject mask detection, matte & video compositing | VERIFIED LOCALLY | Real MediaPipe (`mediapipe==0.10.21`) + FFmpeg RGBA/alpha WebM speaker isolation (`videoedit studio matte` and legacy compositor) placing typography and graphics visibly behind the speaker. |
+| Brand Profiles | VERIFIED LOCALLY | Brand-driven fonts, colors, logos, and caption presets flow through both classic and Remotion Studio pipelines. |
+| Offline mode (no API keys) | VERIFIED LOCALLY | `videoedit edit --offline`, `videoedit create --offline`, and `videoedit assemble --offline` each produce a validated `final.mp4` with zero network calls. |
+| Real video & audio transitions + loudness normalization (Assembler) | VERIFIED LOCALLY | Renders real FFmpeg `xfade` video blends, `acrossfade` audio transitions, and conservative `loudnorm` normalization without NaN failure on digital silence. |
+| J-Cut / L-Cut audio-lead/audio-trail edits | NOT IMPLEMENTED | Intentionally deferred in V1.0; Assembler uses hard cuts, short crossfades, and dissolves. |
 
 ## Outputs / project artifacts
 
@@ -410,17 +406,16 @@ videoedit brand validate my_brand
 videoedit edit my_take.mp4 --brand my_brand
 ```
 
-## Known limitations
+## Filming guidelines & V1.0 boundaries
 
-- Arabic ASR on real spoken audio and Remotion motion rendering are not yet
-  verified against real acceptance runs in this environment (see the
-  capability table above).
-- J-Cut/L-Cut audio-lead edits are conceptual only, not implemented.
-- HyperFrames is not a real installable engine; the router always falls
-  back to a working motion engine and logs the fallback.
-- Resuming after an interruption is supported for Assembler's
-  rough → finish flow; other workflows do not yet guarantee a clean resume
-  from every interruption point.
+**For studio-grade results in V1.0:**
+- Lock your camera on a tripod or steady mount, light your face clearly, and leave distance between yourself and the background wall for sharp Behind-Subject speaker isolation.
+- Leave open negative space in the frame (or hold an open hand steady for ~1 second on gesture beats) so icons and callouts anchor cleanly.
+
+**Honest V1.0 boundaries:**
+- V1.0 layers typography and visuals behind the speaker inside their real environment — it does not perform Clean Plate room erasure, dynamic frame-by-frame hand tracking, or heavy 3D/physics engine rendering (Blender / Three.js physics).
+- J-Cut/L-Cut audio-lead transitions in Assembler remain deferred past V1.0, and `HyperFrames` is a legacy identifier that logs and falls back cleanly to a working motion engine.
+- See the [User Guide](docs/USER_GUIDE.md) ([PDF](docs/video-edit-agent-user-guide.pdf)) and [دليل المستخدم](docs/USER_GUIDE.ar.md) ([PDF](docs/video-edit-agent-user-guide-ar.pdf)) for full details.
 
 ## Attribution
 

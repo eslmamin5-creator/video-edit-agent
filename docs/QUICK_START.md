@@ -1,61 +1,75 @@
-# Quick Start
+# Quick Start (V1.0)
 
-Give it a video, look at a few short previews, say what you would change, approve, get an MP4.
+Full guides: **[User Guide (Markdown)](USER_GUIDE.md) · [English PDF](video-edit-agent-user-guide.pdf) · [دليل المستخدم (Markdown)](USER_GUIDE.ar.md) · [الدليل العربي (PDF)](video-edit-agent-user-guide-ar.pdf)**
+
+Give `videoedit` a raw video, a script, or a folder of scenes. Your original footage is never modified, spoken Arabic dialect is never translated or formalized, and **nothing renders as a final MP4 without your review and approval** (unless you explicitly ask for a direct surgical cut).
+
+> **No custom fonts or SFX needed:** Drop just your raw video into a folder. If you don't supply custom fonts or sound effects, the agent automatically provides Arabic typography (with smart Behind-Subject Kashida) and balanced sound effects verified for voice clarity.
+
+## 1. Choose the Exact Scope You Need (`Editor`)
 
 ```bash
-videoedit edit my_video.mp4
+# Surgical cleanup (default): cut silences & failed retakes fast, or instant trim without ASR
+videoedit edit my_video.mp4 --do cut-pauses,retakes
+videoedit edit my_video.mp4 --cut-first 5
+
+# Content cleanup + RTL Arabic / English captions
+videoedit edit my_video.mp4 --scope content --do cut-pauses,retakes,captions
+
+# Creative Director + Direct Remotion Studio workspace (references + brand + Behind-Subject)
+videoedit edit my_video.mp4 --scope creative --brand my_brand --refs ./refs --request "اعمل مونتاج إبداعي بنفس روح الريفرنس"
+
+# Treatment-board review pipeline (minimal | balanced | dynamic)
+videoedit edit my_video.mp4 --scope legacy --profile balanced --brand my_brand
 ```
 
-The first run analyses the video (speech, captions, camera) and **stops before rendering**. It shows the main
-treatments, each with a short preview. Nothing is exported until you approve.
+## 2. Review-First Workflow (`review` → `revise` → `approve` → MP4)
 
-## Pick a style (optional)
-
-| Style | What you get |
-|---|---|
-| `--profile minimal` | Clean captions, very little camera movement. |
-| `--profile balanced` (default) | Captions plus subtle camera movement and, when a key phrase is clearly worth it, one headline. |
-| `--profile dynamic` | More frequent camera movement. |
-
-Add `--brand <name>` to use your brand. Without it a clean neutral look is used. Your answers are remembered for
-this video, so you are not asked again when you come back.
-
-## How review works
-
-Each treatment is one card: a preview, a friendly name, a short reason, and its state.
-You can **Approve**, **Change** or **Remove** it.
+In the Review-First pipeline, the first pass prepares the edit plan and previews **without baking a final export**:
 
 ```bash
-videoedit review my_video.mp4        # see the cards again
-```
+# Inspect treatment cards, transcript sentences, and B-roll / edit-plan slots in chat
+videoedit review my_video.mp4
+videoedit review-chat my_video_edit --open
+videoedit review-plan my_video_edit --open
 
-## Ask for a change, in your own words
+# Approve visual styling and exact on-screen hook copy independently
+videoedit review-approve-visual my_video_edit hook_title
+videoedit review-copy my_video_edit "النص المعتمد على الشاشة" --treatment hook_title
 
-```bash
-videoedit revise my_video.mp4 "خفف الزوم"
-```
-
-Examples: `كبر الهيدر` · `صغره` · `طلعه فوق شوية` · `نزله` · `خفف الزوم` · `زود الزوم` · `خلي النص أطول` ·
-`شيل الحركة دي` · `خليه Behind-Subject` · `رجع المتحدث للمنتصف` · `ارجع للنسخة اللي قبلها`.
-
-A new preview is made. The old approval no longer counts, so the changed treatment waits for your OK.
-Your wording is never translated or formalised.
-
-## Approve and lock
-
-```bash
+# Request changes in plain Arabic or English, then lock and export
+videoedit revise my_video.mp4 "خفف الزوم وطلّع الهيدر فوق شوية"
 videoedit approve my_video.mp4
+videoedit review-approve my_video_edit
+videoedit edit my_video.mp4 --scope legacy --yes
 ```
 
-Approving locks each treatment to **exactly what its preview showed**. Run `videoedit edit my_video.mp4` again and
-the final video uses those locked treatments. If a locked treatment cannot be reproduced, the run stops with a clear
-error instead of quietly rendering something different. Changing something later simply asks for a new approval.
+Use `videoedit undo my_video.mp4` anytime to step back to the previous version.
 
-`videoedit undo my_video.mp4` goes back to the version before your last change.
+## 3. Live Browser Preview with `Remotion Studio` (`--scope creative`)
 
-## Export
+For creative edits (`--scope creative`), preview the composition interactively in your browser before running a full render:
 
-The final MP4 is a standard H.264/AAC file that plays in Windows Media Player, phones and social apps. It is checked
-automatically after rendering. No cloud service is required (`--offline` keeps everything on this computer).
+```bash
+videoedit studio status my_video.mp4
+videoedit studio preview my_video.mp4 --open   # opens http://localhost:<port>
+videoedit review summary my_video.mp4
+```
 
-If you run the same command again on an unchanged video, the analysis is reused and your approved choices are kept.
+Scrub frame-by-frame, request adjustments by timestamp, approve moments (`videoedit moment approve`), and once `BLOCKERS: 0` is reached, run the full-review gate (`videoedit full-review allow` → `render` → `present` → `approve --user-quote "..."`) to export `edit/final.mp4`.
+
+## 4. Script (`Creator`) & Multi-Scene (`Assembler`) Quick Commands
+
+```bash
+# Script -> storyboard -> asset plan -> MasterTimeline -> MP4
+videoedit create my_script.txt --style mixed --preset reel --brand my_brand
+
+# Folder of pre-shot scenes -> fast rough cut -> polished film with transitions & loudnorm
+videoedit assemble my_scenes_dir --rough --preserve-order
+videoedit assemble my_scenes_dir --finish --preset landscape
+```
+
+## 5. Filming Tips for Best V1.0 Output
+
+- **Use a tripod / fixed camera** and **step away from the back wall with clean facial lighting** for sharp Behind-Subject speaker isolation.
+- **Leave negative space in the frame or hold an open hand steady for ~1 second** when gesturing so icons and callouts anchor cleanly (V1.0 does not perform Clean Plate room removal, continuous live hand tracking, or heavy 3D physics rendering).
