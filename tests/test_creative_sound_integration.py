@@ -500,3 +500,100 @@ def test_lint_secondary_audio_and_volume_checks(tmp_path, sample_video):
     )
     remote_findings = [f for f in tools.lint(cdir) if f.code == "remote-audio-source"]
     assert remote_findings and remote_findings[0].level == "error"
+
+
+def test_stage_audio_assets_scans_extended_case_insensitive_folders_and_builds_inventory(tmp_path):
+    root = tmp_path / "proj"
+    ws = tmp_path / "edit" / "creative" / "workspace"
+    cdir = ws.parent
+    cdir.mkdir(parents=True)
+    ws.mkdir(parents=True)
+
+    _write_wav(root / "Sound Effect" / "whoosh_fast.wav", payload=b"\x01\x00" * 100)
+    _write_wav(root / "Sound Effects" / "ui_pop_click.wav", payload=b"\x02\x00" * 100)
+    _write_wav(root / "sound_effects" / "slide_pass.wav", payload=b"\x03\x00" * 100)
+    _write_wav(root / "Music" / "chill_lofi.mp3", payload=b"\x04\x00" * 100)
+    _write_wav(root / "BGM" / "ambient_pad.wav", payload=b"\x05\x00" * 100)
+
+    empty_sfx = tmp_path / "empty_sfx"
+    empty_sfx.mkdir()
+    entries = workspace.stage_audio_assets(
+        ws,
+        creative_dir=cdir,
+        sfx_dir=empty_sfx,
+        project_root=root,
+    )
+    staged_names = {e["name"] for e in entries}
+    assert staged_names == {
+        "whoosh_fast.wav",
+        "ui_pop_click.wav",
+        "slide_pass.wav",
+        "chill_lofi.mp3",
+        "ambient_pad.wav",
+    }
+
+    inv = workspace.build_audio_inventory(entries)
+    assert inv["total_files"] == 5
+    assert "whoosh_transition" in inv["present_categories"]
+    assert "ui_click_pop" in inv["present_categories"]
+    assert "bg_music" in inv["present_categories"]
+    assert "sub_bass_impact" in inv["missing_core_categories"]
+    assert "sub_bass_impact" in inv["missing_notice"]
+
+
+def test_discover_project_and_videoedit_open_report_audio_count(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from video_edit_agent.cli import main as cli_main
+    from video_edit_agent.product import home
+    from video_edit_agent.product.discovery import discover_project
+
+    proj = tmp_path / "video_proj"
+    proj.mkdir()
+    (proj / "talk.mp4").write_bytes(b"fake-video")
+    _write_wav(proj / "Sound Effects" / "whoosh.wav", payload=b"\x01\x00" * 80)
+    _write_wav(proj / "music" / "theme.mp3", payload=b"\x02\x00" * 80)
+    _write_wav(proj / "bgm" / "bed.wav", payload=b"\x03\x00" * 80)
+
+    inv = discover_project(proj)
+    assert len(inv.audio) == 3
+
+    monkeypatch.setattr(home, "remember_project", lambda *_a, **_k: None)
+    runner = CliRunner()
+    res = runner.invoke(cli_main.app, ["open", str(proj)])
+    assert res.exit_code == 0, res.output
+    assert "3 audio/SFX file(s)" in res.output
+
+
+@requires_ffmpeg
+def test_check_render_audio_respects_outro_tail_s_tolerance(tmp_path):
+    clean = _make_tone_video(tmp_path / "clean.mp4", amplitude=0.15, duration=2.0)
+    # Render has 3.8s video with 2.0s speech audio (1.8s outro tail)
+    render_tail = tmp_path / "render_tail.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=320x568:d=3.8:r=30",
+            "-f", "lavfi", "-i", "aevalsrc=0.15*sin(2*PI*440*t):s=16000:d=2.0",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac",
+            str(render_tail),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+
+    # Without outro_tail_s -> fails (speech stops early relative to 3.8s video)
+    without_tail = audio_check.check_render_audio(render_tail, clean, check_clarity=False)
+    assert without_tail.ok is False
+
+    # With outro_tail_s=2.0 -> passes cleanly
+    with_tail = audio_check.check_render_audio(render_tail, clean, outro_tail_s=2.0, check_clarity=False)
+    assert with_tail.ok is True
+
+    # Reading outro_tail_s automatically from creative_dir/production_brief.json
+    cdir = tmp_path / "creative"
+    cdir.mkdir()
+    (cdir / "production_brief.json").write_text(json.dumps({"outro_tail_s": 2.0}), encoding="utf-8")
+    from_brief = audio_check.check_render_audio(render_tail, clean, creative_dir=cdir, check_clarity=False)
+    assert from_brief.ok is True

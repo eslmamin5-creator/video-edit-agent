@@ -979,3 +979,134 @@ def test_lint_warns_missing_production_brief_when_creative_motion_scenes_exist(t
         overwrite=True,
     )
     assert not any(f.code == "missing-production-brief" for f in tools.lint(env.cdir))
+
+
+def test_outro_tail_s_recommended_duration_frames_and_cta_caption_overlap(tmp_path):
+    env = _stage_lightweight_creative_workspace(tmp_path, with_brief=True, with_moments=False, with_refs=False)
+    # Write public/captions.json ending at 5.8s
+    (env.ws / "public" / "captions.json").write_text(
+        json.dumps([
+            {"id": "c1", "start": 0.0, "end": 3.0, "text": EGYPTIAN_LINE},
+            {"id": "c2", "start": 3.0, "end": 5.8, "text": EGYPTIAN_LINE_2},
+        ], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    # 1. Default outro_tail_s is 0.0 for full backwards compatibility
+    doc_default = pb.compile_production_brief(
+        env.cdir,
+        beats=[_complete_beat("beat-01", start_s=0.0, end_s=3.0, reference_links=[])],
+        status=pb.STATUS_COMPLETE,
+        overwrite=True,
+    )
+    assert doc_default["outro_tail_s"] == 0.0
+    assert doc_default["recommended_duration_frames"] == 180
+    assert doc_default["cta_safe_start_s"] == 5.8
+
+    # 2. Explicit outro_tail_s=2.0 computes ceil((5.8 + 2.0) * 30) = 234 frames and allows CTA beat into tail
+    cta_beat = _complete_beat(
+        "beat-cta",
+        start_s=5.8,
+        end_s=7.6,
+        fps=30.0,
+        duration_in_frames=240,
+        transcript_sync="",
+        on_screen_text=[],
+        reference_links=[],
+    )
+    cta_beat["meaning"] = "Outro CTA end-card inviting the viewer to follow."
+    doc_tail = pb.compile_production_brief(
+        env.cdir,
+        beats=[
+            _complete_beat("beat-01", start_s=0.0, end_s=3.0, reference_links=[]),
+            cta_beat,
+        ],
+        outro_tail_s=2.0,
+        status=pb.STATUS_COMPLETE,
+        overwrite=True,
+    )
+    assert doc_tail["outro_tail_s"] == 2.0
+    assert doc_tail["recommended_duration_frames"] == 234  # ceil((5.8 + 2.0) * 30)
+    assert doc_tail["cta_safe_start_s"] == 5.8
+
+    issues_ok = pb.validate_production_brief(
+        doc_tail,
+        meta=env.meta,
+        transcript=env.transcript,
+        captions=json.loads((env.ws / "public" / "captions.json").read_text(encoding="utf-8")),
+        require_complete=True,
+    )
+    assert issues_ok == [], issues_ok
+
+    # 3. CTA beat starting BEFORE last_caption_end_s (5.8s) triggers `cta-caption-overlap` warning
+    overlapping_doc = copy.deepcopy(doc_tail)
+    overlapping_doc["beats"][1]["timing"]["start_s"] = 4.5
+    overlapping_doc["beats"][1]["timing"]["start_frame"] = 135
+    overlap_issues = pb.validate_production_brief(
+        overlapping_doc,
+        meta=env.meta,
+        transcript=env.transcript,
+        captions=json.loads((env.ws / "public" / "captions.json").read_text(encoding="utf-8")),
+        require_complete=True,
+    )
+    assert any(i.code == "cta-caption-overlap" for i in overlap_issues)
+
+    # 4. tools.lint() respects outro_tail_s tolerance for both brief beats and moments.json
+    moments_mod.save(
+        env.cdir,
+        {
+            "version": 1,
+            "moments": [
+                {"id": "m-cta", "start": 5.8, "end": 7.6, "concept": "Outro CTA", "why": "End card"},
+            ],
+        },
+    )
+    lint_findings = tools.lint(env.cdir)
+    assert not any(f.code in ("moment-timing", "production-brief-beat-timing-out-of-bounds") for f in lint_findings)
+
+
+def test_multiword_latin_in_arabic_adds_nowrap_constraint_and_lints_missing_nowrap(tmp_path):
+    env = _stage_lightweight_creative_workspace(tmp_path, with_brief=True, with_moments=False, with_refs=False)
+    mixed_line = "بنستخدم Claude Code و Google Fonts في المشروع"
+    (env.ws / "public" / "transcript.json").write_text(
+        json.dumps(
+            {
+                "timeline": "clean",
+                "language": "ar",
+                "duration": 6.0,
+                "segments": [{"id": "s0", "start": 0.0, "end": 3.0, "text": mixed_line, "words": []}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    beat = _complete_beat(
+        "beat-01",
+        start_s=0.0,
+        end_s=3.0,
+        transcript_sync=mixed_line,
+        on_screen_text=[mixed_line],
+        reference_links=[],
+    )
+    doc = pb.compile_production_brief(env.cdir, beats=[beat], status=pb.STATUS_COMPLETE, overwrite=True)
+    constraints = doc["beats"][0]["remotion_constraints"]
+    assert "white-space: nowrap" in constraints
+    assert "Claude Code" in constraints
+
+    # TSX with <span dir="ltr"> multi-word Latin WITHOUT nowrap -> lightweight warning
+    (env.ws / "src" / "Main.tsx").write_text(
+        'import React from "react";\n'
+        'export const Main = () => <p dir="rtl">تجربة <span dir="ltr">Claude Code</span> الآن</p>;\n',
+        encoding="utf-8",
+    )
+    warn_findings = [f for f in tools.lint(env.cdir) if f.code == "bidi-ltr-missing-nowrap"]
+    assert warn_findings and warn_findings[0].level == "warning"
+
+    # Adding whiteSpace: "nowrap" clears the warning
+    (env.ws / "src" / "Main.tsx").write_text(
+        'import React from "react";\n'
+        'export const Main = () => <p dir="rtl">تجربة <bdi dir="ltr" style={{whiteSpace: "nowrap"}}>Claude Code</bdi> الآن</p>;\n',
+        encoding="utf-8",
+    )
+    assert not any(f.code == "bidi-ltr-missing-nowrap" for f in tools.lint(env.cdir))

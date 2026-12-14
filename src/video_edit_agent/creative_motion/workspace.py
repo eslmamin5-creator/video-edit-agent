@@ -55,6 +55,39 @@ REMOTION_CONTRACT_FILES = (
 )
 _MAX_BRAND_FILE_BYTES = 50 * 1024 * 1024
 AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"})
+PROJECT_AUDIO_SUBDIRS = frozenset({
+    "sfx",
+    "audio",
+    "sound effect",
+    "sound effects",
+    "sound_effects",
+    "music",
+    "bgm",
+})
+CORE_AUDIO_CATEGORIES: tuple[str, ...] = (
+    "whoosh_transition",
+    "ui_click_pop",
+    "sub_bass_impact",
+    "bg_music",
+)
+_AUDIO_CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "sub_bass_impact",
+        ("sub", "bass", "boom", "impact", "hit", "slam", "thud", "drop", "punch", "stinger", "cinematic"),
+    ),
+    (
+        "bg_music",
+        ("music", "bgm", "bed", "ambient", "ambience", "loop", "track", "soundtrack", "score", "lofi", "synth", "pad", "drone"),
+    ),
+    (
+        "whoosh_transition",
+        ("whoosh", "swoosh", "swish", "transition", "slide", "sweep", "whip", "zoom", "riser", "pass"),
+    ),
+    (
+        "ui_click_pop",
+        ("click", "pop", "button", "tap", "ui", "ding", "ting", "chime", "bell", "beep", "appear", "notif", "type", "key", "tick", "snap", "correct", "wrong"),
+    ),
+)
 _SKIP_AUDIO_SCAN_DIRS = frozenset({"edit", "output", "renders", "cache"})
 USER_SFX_DIR_ENV = "VIDEOEDIT_USER_SFX_DIR"
 USER_FONTS_DIR_ENV = "VIDEOEDIT_USER_FONTS_DIR"
@@ -606,14 +639,27 @@ def stage_audio_assets(
             entry["registry_id"] = registry_id
         entries.append(entry)
 
-    # 1. User-supplied audio files + optional project_root/sfx and project_root/audio
+    # 1. User-supplied audio files + project_root audio/SFX/music folders (case-insensitive)
     for src in user_audio_files or []:
         _try_stage(Path(src), source="user_audio", license_label="user_supplied")
     if project_root is not None:
         pr = Path(project_root)
-        for sub in ("sfx", "audio"):
-            for p in _iter_audio_files(pr / sub, skip_dirs=_SKIP_AUDIO_SCAN_DIRS):
-                _try_stage(p, source="user_audio", license_label="user_supplied")
+        if pr.is_dir():
+            try:
+                children = sorted(pr.iterdir(), key=lambda c: c.name.lower())
+            except OSError:
+                children = []
+            for child in children:
+                if not child.is_dir() or child.name.lower() not in PROJECT_AUDIO_SUBDIRS:
+                    continue
+                default_cat = "bg_music" if child.name.lower() in ("music", "bgm") else None
+                for p in _iter_audio_files(child, skip_dirs=_SKIP_AUDIO_SCAN_DIRS):
+                    _try_stage(
+                        p,
+                        source="user_audio",
+                        license_label="user_supplied",
+                        category=default_cat,
+                    )
 
     # 1b. Optional user local SFX library via VIDEOEDIT_USER_SFX_DIR (Unicode/Arabic paths supported)
     resolved_user_sfx = _resolve_optional_dir_env(
@@ -719,6 +765,55 @@ def stage_audio_assets(
     if record_in_asset_manifest:
         _update_asset_manifest_audio(creative_dir, entries)
     return entries
+
+
+def _classify_audio_entry(entry: dict) -> str:
+    """Lightweight filename-only categorization for staged audio assets."""
+    label_parts = [
+        str(entry.get("name") or ""),
+        str(entry.get("public") or ""),
+        str(entry.get("category") or ""),
+    ]
+    norm = _normalize_media_label(" ".join(label_parts))
+    tokens = set(re.findall(r"[a-z0-9]+", norm))
+    for cat, keywords in _AUDIO_CATEGORY_KEYWORDS:
+        for kw in keywords:
+            if kw in tokens or kw in norm:
+                return cat
+    return "other"
+
+
+def build_audio_inventory(audio_entries: list[dict]) -> dict:
+    """Build a lightweight, filename-only audio inventory with missing-core-category alerts.
+
+    Persists only relative `public` paths (never private absolute paths).
+    """
+    by_category: dict[str, list[str]] = {cat: [] for cat in (*CORE_AUDIO_CATEGORIES, "other")}
+    for entry in audio_entries or []:
+        if not isinstance(entry, dict):
+            continue
+        pub = str(entry.get("public") or entry.get("name") or "").strip()
+        if not pub:
+            continue
+        cat = _classify_audio_entry(entry)
+        by_category.setdefault(cat, []).append(pub)
+
+    present_categories = [cat for cat in CORE_AUDIO_CATEGORIES if by_category.get(cat)]
+    missing_core = [cat for cat in CORE_AUDIO_CATEGORIES if not by_category.get(cat)]
+    missing_notice = (
+        f"Missing core audio categories: {', '.join(missing_core)}. "
+        "Ask the user before rendering whether they want to supply real audio files for these "
+        "categories or proceed without them (do not synthesize SFX via ffmpeg -f lavfi when real SFX exist)."
+        if missing_core
+        else ""
+    )
+    return {
+        "total_files": sum(len(v) for v in by_category.values()),
+        "by_category": by_category,
+        "present_categories": present_categories,
+        "missing_core_categories": missing_core,
+        "missing_notice": missing_notice,
+    }
 
 
 def _norm_font_tokens(text: str) -> list[str]:
@@ -1058,6 +1153,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
         lines.append(f"- `docs/`: {len(docs)} script/notes file(s) the user supplied: "
                      + ", ".join(f"`{d['file']}`" for d in docs) + ". Spoken wording stays as spoken.")
     audio_entries = manifest.get("audio") or []
+    audio_inventory = manifest.get("audio_inventory") or build_audio_inventory(audio_entries)
     if audio_entries:
         lines.append(
             f"- `public/sfx/`: {len(audio_entries)} staged audio asset(s). "
@@ -1067,6 +1163,18 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             lines.append(
                 f"  - `{a['public']}` (source: `{a['source']}`, license: `{a['license']}`)"
             )
+    else:
+        lines.append("- `public/sfx/`: 0 staged audio asset(s).")
+    by_cat = audio_inventory.get("by_category") or {}
+    cat_bits = [f"`{cat}`: {len(by_cat.get(cat) or [])}" for cat in (*CORE_AUDIO_CATEGORIES, "other")]
+    lines.append(f"- **Audio inventory (filename-based)**: {', '.join(cat_bits)}.")
+    missing_core = audio_inventory.get("missing_core_categories") or []
+    if missing_core:
+        lines.append(
+            f"  - **Missing core audio categories**: {', '.join(f'`{c}`' for c in missing_core)} — "
+            "ask the user before rendering whether to supply real files for these categories or proceed without them "
+            "(never fabricate SFX via `ffmpeg -f lavfi` when real SFX are present)."
+        )
     prod_brief = manifest.get("production_brief") or {}
     pb_status = (
         "present"
@@ -1138,7 +1246,7 @@ def _instructions(manifest: dict, request: str, ws: Path) -> str:
             "notes or grant permission yourself."
         ),
         "",
-        "Tools: `videoedit studio status|install|refs|compile-brief|check-brief|assets|preview|review|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis, `compile-brief|check-brief` for `../production_brief.md`, and `preview` before final render).",
+        "Tools: `videoedit studio status|install|refs|compile-brief|check-brief|assets|snapshot|preview|review|render|frames|matte|lint|moments <video>` (use `videoedit studio refs <video> [--use-gemini]` for reference analysis, `compile-brief|check-brief` for `../production_brief.md`, `snapshot` for fast 5-still QA, and `preview` before final render).",
         "",
         "## Runtime note",
         "",
@@ -1270,6 +1378,7 @@ def build_workspace(
         "documents": doc_entries,
         "brand": brand_info,
         "audio": audio_entries,
+        "audio_inventory": build_audio_inventory(audio_entries),
         "request_sha": hashlib.sha256(request.encode("utf-8")).hexdigest()[:16],
     }
     manifest_path(edit_dir).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1279,13 +1388,16 @@ def build_workspace(
 
 __all__ = [
     "AUDIO_EXTS",
+    "CORE_AUDIO_CATEGORIES",
     "CREATIVE_DIRNAME",
     "GOOGLE_FONTS_OFL_CATALOG",
     "PREFERRED_USER_SFX_KEYWORDS",
+    "PROJECT_AUDIO_SUBDIRS",
     "REMOTION_CONTRACT_DIRNAME",
     "REMOTION_CONTRACT_FILES",
     "USER_FONTS_DIR_ENV",
     "USER_SFX_DIR_ENV",
+    "build_audio_inventory",
     "build_workspace",
     "clean_timeline_transcript",
     "creative_dir",

@@ -79,13 +79,13 @@ below is additive, not a replacement.
    (2–3 kashida `ـ` between valid left-connecting letters only, anchored at
    upper head/forehead Y) while keeping bottom captions plain without kashida.
 
-## First-Reply Optional API Keys Hint
+## Optional API Keys Disclosure Scope
 
-When `GEMINI_API_KEY` and `ELEVENLABS_API_KEY` are both missing, add a brief
-**2-line hint** in your first reply (in the user's language) noting that
-`GEMINI_API_KEY` unlocks AI image/scene generation and `ELEVENLABS_API_KEY`
-unlocks ultra-high-accuracy transcription, while confirming that offline
-operation is 100% free without either key.
+Restrict mentioning `GEMINI_API_KEY` and `ELEVENLABS_API_KEY` strictly to
+`videoedit setup` and `videoedit doctor` outputs or direct capability questions
+(confirming that offline operation is 100% free without either key). **Never**
+insert API key hints inside error messages, PreToolUse guard responses, or
+routine editing turns.
 
 ## Legacy Creative Path (`--scope legacy` only)
 

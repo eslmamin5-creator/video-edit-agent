@@ -298,6 +298,69 @@ def relink(
     console.print(f"Linked to the shared runtime (toolchain {info['toolchain']}, kind {info['kind']}). Nothing was deleted.")
 
 
+@app.command("snapshot")
+def snapshot_cmd(
+    video: Path = typer.Argument(..., exists=True),
+    frames: str | None = typer.Option(
+        None,
+        "--frames",
+        help="Optional comma-separated frame indices (e.g. '0,30,90,180,270') to override automatic 5-frame selection.",
+    ),
+    composition: str = typer.Option("Main", "--composition"),
+    scale: float = typer.Option(0.5, "--scale", help="Render scale for fast QA stills (default 0.5)."),
+    json_output: bool = typer.Option(False, "--json", help="Emit pure machine-readable JSON."),
+):
+    """Render 5 critical QA stills (single Remotion bundle + contact sheet) BEFORE `studio preview`."""
+    edit_dir, _ = _need_workspace(video)
+    cdir, ws = workspace.creative_dir(edit_dir), workspace.workspace_dir(edit_dir)
+    review_mod.write_displayed_captions(cdir)
+
+    parsed_frames: list[int] | None = None
+    if frames is not None:
+        raw_parts = [x.strip() for x in frames.split(",") if x.strip()]
+        if not raw_parts:
+            console.print("[red]--frames cannot be empty[/red]")
+            raise typer.Exit(code=2)
+        try:
+            parsed_frames = [int(x) for x in raw_parts]
+        except ValueError as exc:
+            console.print(f"[red]Invalid --frames value '{frames}': expected comma-separated integers.[/red]")
+            raise typer.Exit(code=2) from exc
+
+    try:
+        res = tools.render_stills(
+            ws,
+            cdir,
+            frames=parsed_frames,
+            composition=composition,
+            scale=scale,
+            temp=_temp_root(edit_dir),
+        )
+    except (runtime_mod.StudioUnavailable, ValueError) as exc:
+        if json_output:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        payload = {
+            "ok": True,
+            "out_dir": str(res.out_dir),
+            "contact_sheet": str(res.contact_sheet),
+            "frames": [
+                {"frame": f, "time_s": t, "path": str(p)}
+                for f, t, p in res.frames
+            ],
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    console.print(f"Snapshots contact sheet: {res.contact_sheet}")
+    for f, t, p in res.frames:
+        console.print(f"  f{f:05d}  {t:6.2f}s  {p}")
+
+
 @app.command("review")
 def review(
     video: Path = typer.Argument(..., exists=True),
@@ -791,12 +854,21 @@ def check_brief_cmd(
         meta = _load_json_dict(ws / "public" / "meta.json")
         transcript_doc = _load_json_dict(ws / "public" / "transcript.json")
         ref_doc = _load_json_dict(cdir / "reference_analysis.json")
+        captions_raw = None
+        for cpath in (ws / "public" / "captions.json", cdir / "caption_blocks.json"):
+            if cpath.is_file():
+                try:
+                    captions_raw = json.loads(cpath.read_text(encoding="utf-8"))
+                    break
+                except (OSError, ValueError):
+                    pass
         extra_text = _extra_allowed_text(cdir)
         issues = pb_mod.validate_production_brief(
             doc,
             meta=meta,
             transcript=transcript_doc,
             reference_analysis=ref_doc,
+            captions=captions_raw,
             allowed_extra_text=extra_text,
             require_complete=require_complete,
         )

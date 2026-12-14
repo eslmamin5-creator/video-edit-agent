@@ -87,10 +87,21 @@ _ARABIC_RUN_RE = re.compile(
     r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]"
     r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff\s]*"
 )
+_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]")
+_MULTIWORD_LATIN_RE = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9.+/_-]*(?:[ \t]+[A-Za-z0-9][A-Za-z0-9.+/_-]*)+\b"
+)
+_CTA_OUTRO_EN_RE = re.compile(
+    r"\b(?:outro|cta|call[\s_-]?to[\s_-]?action|end[\s_-]?card|closing|sign[\s_-]?off|follow|subscribe)\b",
+    re.IGNORECASE,
+)
+_CTA_OUTRO_AR_RE = re.compile(r"(?:ختام|نهاية|تابع|اشترك|تواصل|كول تو أكشن)")
 _DIACRITICS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _EMBEDDED_WIN_PATH_RE = re.compile(r"""(?:^|[\s"'(\[])[A-Za-z]:[\\/]""")
 _EMBEDDED_UNC_PATH_RE = re.compile(r"""(?:^|[\s"'(\[])\\\\[^\s\\]+\\""")
+
+SUGGESTED_OUTRO_TAIL_RANGE = (1.5, 2.0)
 
 
 @dataclass
@@ -183,6 +194,154 @@ def _overlapping_transcript_text(
             if isinstance(text, str) and text.strip():
                 parts.append(text.strip())
     return " ".join(parts)
+
+
+def find_multiword_latin_in_arabic(text: str) -> list[str]:
+    """Detect multi-word Latin phrases embedded inside Arabic text (which require `white-space: nowrap`)."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    if not _ARABIC_CHAR_RE.search(text):
+        return []
+    seen: set[str] = set()
+    phrases: list[str] = []
+    for match in _MULTIWORD_LATIN_RE.finditer(text):
+        phrase = " ".join(match.group(0).split())
+        if len(phrase.split()) >= 2 and phrase not in seen:
+            seen.add(phrase)
+            phrases.append(phrase)
+    return phrases
+
+
+def _beat_multiword_latin_phrases(beat: dict[str, Any]) -> list[str]:
+    texts: list[str] = []
+    timing = beat.get("timing")
+    if isinstance(timing, dict) and isinstance(timing.get("transcript_sync"), str):
+        texts.append(timing["transcript_sync"])
+    on_screen = beat.get("on_screen_text")
+    if isinstance(on_screen, list):
+        texts.extend(x for x in on_screen if isinstance(x, str))
+    bs = beat.get("behind_subject")
+    if isinstance(bs, str):
+        texts.append(bs)
+    elif isinstance(bs, dict):
+        for k in ("text", "word", "cue", "display_text"):
+            if isinstance(bs.get(k), str):
+                texts.append(bs[k])
+    elif isinstance(bs, list):
+        for item in bs:
+            if isinstance(item, str):
+                texts.append(item)
+            elif isinstance(item, dict):
+                for k in ("text", "word", "cue", "display_text"):
+                    if isinstance(item.get(k), str):
+                        texts.append(item[k])
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in texts:
+        for phrase in find_multiword_latin_in_arabic(t):
+            if phrase not in seen:
+                seen.add(phrase)
+                out.append(phrase)
+    return out
+
+
+def _apply_nowrap_constraint_if_needed(beat: dict[str, Any]) -> None:
+    phrases = _beat_multiword_latin_phrases(beat)
+    if not phrases:
+        return
+    existing = str(beat.get("remotion_constraints") or "").strip()
+    if "white-space: nowrap" in existing.lower() or "whitespace: \"nowrap\"" in existing.lower() or "whitespace: 'nowrap'" in existing.lower():
+        return
+    sample = ", ".join(f"'{p}'" for p in phrases[:4])
+    rule = (
+        f'Multi-word Latin inside Arabic ({sample}): wrap inside <span dir="ltr"> or <bdi dir="ltr"> '
+        'with white-space: nowrap (style={{whiteSpace: "nowrap"}}) to prevent BiDi line-break scrambling.'
+    )
+    beat["remotion_constraints"] = f"{existing} {rule}".strip() if existing else rule
+
+
+def _is_cta_or_outro_beat(beat: dict[str, Any]) -> bool:
+    if not isinstance(beat, dict):
+        return False
+    if beat.get("is_cta") is True or str(beat.get("role") or "").strip().lower() in ("cta", "outro"):
+        return True
+    fields = [
+        str(beat.get("beat_id") or ""),
+        str(beat.get("meaning") or ""),
+        str(beat.get("visual_purpose") or ""),
+        str(beat.get("medium") or ""),
+    ]
+    joined = " ".join(fields)
+    return bool(_CTA_OUTRO_EN_RE.search(joined) or _CTA_OUTRO_AR_RE.search(joined))
+
+
+def _extract_last_word_end_s(
+    transcript: dict[str, Any] | None,
+    *,
+    fallback_duration_s: float = 0.0,
+) -> float:
+    max_end: float | None = None
+    if isinstance(transcript, dict) and isinstance(transcript.get("segments"), list):
+        for seg in transcript["segments"]:
+            if not isinstance(seg, dict):
+                continue
+            words = seg.get("words")
+            if isinstance(words, list) and words:
+                for w in words:
+                    if isinstance(w, dict) and _is_numeric(w.get("end")):
+                        val = float(w["end"])
+                        max_end = val if max_end is None else max(max_end, val)
+            if _is_numeric(seg.get("end")):
+                val = float(seg["end"])
+                max_end = val if max_end is None else max(max_end, val)
+    if max_end is not None:
+        return max(0.0, max_end)
+    if isinstance(transcript, dict) and _is_numeric(transcript.get("duration")):
+        return max(0.0, float(transcript["duration"]))
+    return max(0.0, float(fallback_duration_s))
+
+
+def extract_last_caption_end_s(
+    captions: list[dict[str, Any]] | dict[str, Any] | None = None,
+    *,
+    transcript: dict[str, Any] | None = None,
+) -> float:
+    """Return the end timestamp (seconds) of the last caption line (`last_caption_end_s`)."""
+    blocks: list[Any] = []
+    if isinstance(captions, list):
+        blocks = captions
+    elif isinstance(captions, dict):
+        for key in ("captions", "blocks", "items"):
+            val = captions.get(key)
+            if isinstance(val, list):
+                blocks = val
+                break
+    max_end: float | None = None
+    for blk in blocks:
+        if not isinstance(blk, dict):
+            continue
+        raw_end = blk.get("end", blk.get("end_s"))
+        if _is_numeric(raw_end):
+            val = float(raw_end)
+            max_end = val if max_end is None else max(max_end, val)
+    if max_end is not None:
+        return max(0.0, max_end)
+    return _extract_last_word_end_s(transcript, fallback_duration_s=0.0)
+
+
+def compute_recommended_duration_frames(
+    meta: dict[str, Any],
+    *,
+    last_word_end_s: float,
+    outro_tail_s: float = 0.0,
+) -> int:
+    """Calculate `max(meta.durationInFrames, ceil((last_word_end_s + outro_tail_s) * fps))`."""
+    fps = float(meta["fps"])
+    base_frames = int(meta["durationInFrames"])
+    tail = max(0.0, float(outro_tail_s))
+    if tail <= 0.0:
+        return max(base_frames, math.ceil(float(last_word_end_s) * fps))
+    return max(base_frames, math.ceil((float(last_word_end_s) + tail) * fps))
 
 
 def _check_dialect_against_transcript(
@@ -458,6 +617,10 @@ def render_production_brief_markdown(doc: dict[str, Any]) -> str:
     canvas_height = int(meta["height"]) if _is_int(meta.get("height")) and int(meta["height"]) > 0 else 1920
     meta_fps = float(meta["fps"]) if _is_numeric(meta.get("fps")) and float(meta["fps"]) > 0 else 30.0
 
+    outro_tail_s = float(doc.get("outro_tail_s") or 0.0) if _is_numeric(doc.get("outro_tail_s")) else 0.0
+    rec_frames = doc.get("recommended_duration_frames")
+    cta_safe_start_s = doc.get("cta_safe_start_s")
+
     lines: list[str] = [
         heading,
         "",
@@ -467,6 +630,12 @@ def render_production_brief_markdown(doc: dict[str, Any]) -> str:
         f"- **Brief SHA-256**: {brief_sha_str}",
         f"- **Source Reference IDs**: {refs_summary}",
         f"- **Meta**: {_format_meta_summary(doc.get('meta'))}",
+        f"- **Outro Tail**: `{outro_tail_s:.2f}s`"
+        + (f" (recommended frames: `{rec_frames}`)" if _is_int(rec_frames) else ""),
+    ]
+    if _is_numeric(cta_safe_start_s):
+        lines.append(f"- **CTA Safe Start**: `{float(cta_safe_start_s):.3f}s` (after last caption line)")
+    lines += [
         "",
         "## Creative Direction Summary",
         "",
@@ -714,7 +883,9 @@ def validate_production_brief(
     meta: dict[str, Any] | None = None,
     transcript: dict[str, Any] | None = None,
     reference_analysis: dict[str, Any] | None = None,
+    captions: list[dict[str, Any]] | dict[str, Any] | None = None,
     allowed_extra_text: str = "",
+    outro_tail_s: float | None = None,
     require_complete: bool = True,
 ) -> list[ValidationIssue]:
     """Validate structural completeness, timing bounds, reference linkage, path safety,
@@ -831,6 +1002,57 @@ def validate_production_brief(
             meta_duration_s = float(meta["duration_s"])
         if _is_int(meta.get("durationInFrames")) and int(meta["durationInFrames"]) > 0:
             meta_duration_frames = int(meta["durationInFrames"])
+
+    # Resolve optional outro_tail_s tolerance (default 0.0 for backwards compatibility)
+    eff_outro_tail_s = 0.0
+    if outro_tail_s is not None:
+        if not _is_numeric(outro_tail_s) or float(outro_tail_s) < 0:
+            issues.append(
+                ValidationIssue(
+                    "error",
+                    "invalid-outro-tail",
+                    f"outro_tail_s must be a non-negative number, got {outro_tail_s!r}",
+                )
+            )
+        else:
+            eff_outro_tail_s = float(outro_tail_s)
+    elif "outro_tail_s" in doc and doc.get("outro_tail_s") is not None:
+        raw_tail = doc.get("outro_tail_s")
+        if not _is_numeric(raw_tail) or float(raw_tail) < 0:
+            issues.append(
+                ValidationIssue(
+                    "error",
+                    "invalid-outro-tail",
+                    f"top-level 'outro_tail_s' must be a non-negative number, got {raw_tail!r}",
+                )
+            )
+        else:
+            eff_outro_tail_s = float(raw_tail)
+
+    effective_duration_s: float | None = (
+        meta_duration_s + eff_outro_tail_s if meta_duration_s is not None else None
+    )
+    effective_duration_frames: int | None = meta_duration_frames
+    if meta_duration_frames is not None and eff_outro_tail_s > 0.0 and meta_fps is not None:
+        last_word_end = _extract_last_word_end_s(
+            transcript,
+            fallback_duration_s=meta_duration_s or 0.0,
+        )
+        rec_from_words = compute_recommended_duration_frames(
+            {"fps": meta_fps, "durationInFrames": meta_duration_frames},
+            last_word_end_s=last_word_end,
+            outro_tail_s=eff_outro_tail_s,
+        )
+        max_with_meta_tail = (
+            math.ceil((meta_duration_s + eff_outro_tail_s) * meta_fps)
+            if meta_duration_s is not None
+            else meta_duration_frames + math.ceil(eff_outro_tail_s * meta_fps)
+        )
+        effective_duration_frames = max(meta_duration_frames, rec_from_words, max_with_meta_tail)
+
+    last_caption_end_s = extract_last_caption_end_s(captions, transcript=transcript)
+    if last_caption_end_s <= 0.0 and _is_numeric(doc.get("cta_safe_start_s")):
+        last_caption_end_s = max(0.0, float(doc["cta_safe_start_s"]))
 
     complete_check = require_complete or status == STATUS_COMPLETE
     seen_beat_ids: set[str] = set()
@@ -995,33 +1217,34 @@ def validate_production_brief(
                                 )
                             )
 
-                # Bounds & frame-sync checks against meta.json
+                # Bounds & frame-sync checks against meta.json (+ optional outro_tail_s)
                 if (
                     seconds_valid
                     and beat_start_s is not None
                     and beat_end_s is not None
-                    and meta_duration_s is not None
-                    and beat_end_s > meta_duration_s + 0.05
+                    and effective_duration_s is not None
+                    and beat_end_s > effective_duration_s + 0.05
                 ):
+                    tail_note = f" + outro_tail_s ({eff_outro_tail_s}s)" if eff_outro_tail_s > 0 else ""
                     issues.append(
                         ValidationIssue(
                             "error",
                             "beat-timing-out-of-bounds",
                             f"{bid}: end_s ({beat_end_s}s) exceeds clean video duration "
-                            f"({meta_duration_s}s)",
+                            f"({meta_duration_s}s{tail_note})",
                         )
                     )
                 if (
                     frames_valid
-                    and meta_duration_frames is not None
-                    and end_f_val >= meta_duration_frames
+                    and effective_duration_frames is not None
+                    and end_f_val >= effective_duration_frames
                 ):
                     issues.append(
                         ValidationIssue(
                             "error",
                             "beat-frame-out-of-bounds",
                             f"{bid}: end_frame ({end_f_val}) must be < durationInFrames "
-                            f"({meta_duration_frames})",
+                            f"({effective_duration_frames})",
                         )
                     )
                 if (
@@ -1030,10 +1253,10 @@ def validate_production_brief(
                     and beat_start_s is not None
                     and beat_end_s is not None
                     and meta_fps is not None
-                    and meta_duration_frames is not None
+                    and effective_duration_frames is not None
                 ):
                     exp_a, exp_b = seconds_to_frame_bounds(
-                        beat_start_s, beat_end_s, meta_fps, meta_duration_frames
+                        beat_start_s, beat_end_s, meta_fps, effective_duration_frames
                     )
                     if abs(start_f_val - exp_a) > 1 or abs(end_f_val - exp_b) > 1:
                         issues.append(
@@ -1044,6 +1267,24 @@ def validate_production_brief(
                                 f"{exp_a}..{exp_b} for {beat_start_s}s..{beat_end_s}s at {meta_fps} fps",
                             )
                         )
+
+                # CTA / outro caption overlap check against cta_safe_start_s (last_caption_end_s)
+                if (
+                    seconds_valid
+                    and beat_start_s is not None
+                    and last_caption_end_s > 0.0
+                    and _is_cta_or_outro_beat(beat)
+                    and beat_start_s < last_caption_end_s - 0.05
+                ):
+                    issues.append(
+                        ValidationIssue(
+                            "warning",
+                            "cta-caption-overlap",
+                            f"{bid}: CTA/outro beat starts at {beat_start_s:.2f}s before last caption "
+                            f"ends ({last_caption_end_s:.2f}s); delay CTA until cta_safe_start_s "
+                            f"({last_caption_end_s:.2f}s) or keep CTA clear of the bottom caption zone",
+                        )
+                    )
 
         # Free-text string fields (never constrained by any style vocabulary)
         for field_name in _FREE_TEXT_BEAT_FIELDS:
@@ -1110,12 +1351,12 @@ def validate_production_brief(
                                     f"{bid}: sound_cues[{sc_idx}] has invalid negative or non-numeric time_s",
                                 )
                             )
-                        elif meta_duration_s is not None and float(raw_t) > meta_duration_s + 0.05:
+                        elif effective_duration_s is not None and float(raw_t) > effective_duration_s + 0.05:
                             issues.append(
                                 ValidationIssue(
                                     "error",
                                     "sound-cue-out-of-bounds",
-                                    f"{bid}: sound_cues[{sc_idx}] time_s ({raw_t}s) exceeds clean video duration ({meta_duration_s}s)",
+                                    f"{bid}: sound_cues[{sc_idx}] time_s ({raw_t}s) exceeds clean video duration ({effective_duration_s}s)",
                                 )
                             )
                     for skey in _SOUND_PATH_KEYS:
@@ -1483,6 +1724,7 @@ def _normalize_supplied_beats(
                 )
             if isinstance(beat.get("sound_cues"), list):
                 beat["sound_cues"] = _normalize_sound_cue_entries(beat["sound_cues"], fps=fps)
+            _apply_nowrap_constraint_if_needed(beat)
         normalized.append(beat)
     return normalized
 
@@ -1535,6 +1777,7 @@ def _scaffold_beats(
                 beat["visual_purpose"] = visual_purpose
             if source_reference_ids:
                 beat["reference_links"] = list(source_reference_ids)
+            _apply_nowrap_constraint_if_needed(beat)
             beats_from_moments.append(beat)
         if beats_from_moments:
             return beats_from_moments
@@ -1565,6 +1808,7 @@ def _scaffold_beats(
             )
             if source_reference_ids:
                 beat["reference_links"] = list(source_reference_ids)
+            _apply_nowrap_constraint_if_needed(beat)
             beats_from_transcript.append(beat)
         if beats_from_transcript:
             return beats_from_transcript
@@ -1585,6 +1829,15 @@ def _scaffold_beats(
     return [beat]
 
 
+def _load_json_any(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def compile_production_brief(
     creative_dir: Path,
     *,
@@ -1592,6 +1845,7 @@ def compile_production_brief(
     title: str | None = None,
     creative_direction_summary: str | None = None,
     status: str | None = None,
+    outro_tail_s: float | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Compile and persist `edit/creative/production_brief.md` and `.json`.
@@ -1622,6 +1876,25 @@ def compile_production_brief(
         meta_summary["height"] = meta["height"]
 
     transcript = _load_json_dict(ws / "public" / "transcript.json")
+    captions_raw = _load_json_any(ws / "public" / "captions.json")
+    if captions_raw is None:
+        captions_raw = _load_json_any(cdir / "caption_blocks.json")
+
+    if outro_tail_s is not None and (not _is_numeric(outro_tail_s) or float(outro_tail_s) < 0):
+        raise ValueError(f"outro_tail_s must be a non-negative number, got {outro_tail_s!r}")
+    eff_outro_tail_s = round(float(outro_tail_s), 3) if outro_tail_s is not None else 0.0
+    last_word_end_s = _extract_last_word_end_s(transcript, fallback_duration_s=duration_s)
+    recommended_duration_frames = compute_recommended_duration_frames(
+        meta_summary,
+        last_word_end_s=last_word_end_s,
+        outro_tail_s=eff_outro_tail_s,
+    )
+    last_caption_end_s = extract_last_caption_end_s(captions_raw, transcript=transcript)
+    eff_frames_for_beats = max(
+        duration_in_frames,
+        recommended_duration_frames,
+        math.ceil((duration_s + eff_outro_tail_s) * fps) if eff_outro_tail_s > 0.0 else duration_in_frames,
+    )
 
     source_reference_ids: list[str] = []
     ref_doc = ref_analysis_mod.load_reference_analysis(cdir)
@@ -1663,7 +1936,7 @@ def compile_production_brief(
         compiled_beats = _normalize_supplied_beats(
             beats,
             fps=fps,
-            duration_in_frames=duration_in_frames,
+            duration_in_frames=eff_frames_for_beats,
             frame_height=frame_h,
         )
         doc_status = status or STATUS_COMPLETE
@@ -1672,11 +1945,14 @@ def compile_production_brief(
             cdir,
             fps=fps,
             duration_s=duration_s,
-            duration_in_frames=duration_in_frames,
+            duration_in_frames=eff_frames_for_beats,
             transcript=transcript,
             source_reference_ids=source_reference_ids,
         )
         doc_status = status or STATUS_DRAFT
+
+    has_cta = any(_is_cta_or_outro_beat(b) for b in compiled_beats if isinstance(b, dict))
+    suggested_tail = 1.75 if has_cta else 0.0
 
     doc: dict[str, Any] = {
         "version": SCHEMA_VERSION,
@@ -1686,6 +1962,10 @@ def compile_production_brief(
         "brief_sha256": brief_sha256,
         "source_reference_ids": source_reference_ids,
         "meta": meta_summary,
+        "outro_tail_s": eff_outro_tail_s,
+        "suggested_outro_tail_s": suggested_tail,
+        "recommended_duration_frames": recommended_duration_frames,
+        "cta_safe_start_s": round(last_caption_end_s, 3),
         "creative_direction_summary": (
             creative_direction_summary
             if creative_direction_summary is not None
@@ -1705,11 +1985,15 @@ __all__ = [
     "SCHEMA_VERSION",
     "STATUS_COMPLETE",
     "STATUS_DRAFT",
+    "SUGGESTED_OUTRO_TAIL_RANGE",
     "TIMING_REQUIRED_KEYS",
     "VALID_STATUSES",
     "ValidationIssue",
     "compile_production_brief",
+    "compute_recommended_duration_frames",
     "empty_beat_template",
+    "extract_last_caption_end_s",
+    "find_multiword_latin_in_arabic",
     "load_production_brief",
     "production_brief_json_path",
     "production_brief_md_path",

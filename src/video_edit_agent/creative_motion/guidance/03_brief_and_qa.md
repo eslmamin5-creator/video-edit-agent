@@ -113,25 +113,32 @@ composite, or export creative video frames. All creative editing runs
 exclusively through `videoedit studio` and Remotion TypeScript/React inside
 `workspace/src/`.
 
-Write the TSX in `workspace/src/`, starting with the strongest moment rather
-than the entire timeline.
+Write the TSX in `workspace/src/` (reusing optional primitives from `src/kit/` only when they fit the approved brief), starting with the strongest moment rather than the entire timeline.
 
-1. `videoedit studio render <video> --moment <id>` renders the moment preview
+1. `videoedit studio snapshot <video>` (optional `--frames f1,f2,...`) bundles
+   the composition once and renders 5 critical QA stills + a contact sheet into
+   `edit/creative/qa/snapshots/` BEFORE launching `videoedit studio preview` or
+   rendering a full MP4. Inspect those stills first to catch layout, BiDi wrap,
+   matte alignment, or CTA-caption collisions cheaply.
+2. `videoedit studio render <video> --moment <id>` renders the moment preview
    MP4 and a contact sheet of frames.
-2. Inspect rendered frames at full size alongside the staged reference frames in
+3. Inspect rendered frames at full size alongside the staged reference frames in
    `workspace/public/refs/`: check hierarchy, scale, layering, spacing, timing
    feel and restraint.
-3. Name weaknesses plainly (flat, crowded, late, repeats the previous scene,
+4. Name weaknesses plainly (flat, crowded, late, repeats the previous scene,
    text fights the face, cramped Arabic, missing brand identity), revise the
-   TSX, and render again until the moment communicates its beat cleanly.
+   TSX, and re-check with `studio snapshot` / `studio render --moment` until
+   the moment communicates its beat cleanly.
 
 ## 5. Whole-video QA and frame checklist
 
-After individual moments work, inspect the whole-video sequence: scale and
-density over time, distinct neighboring scenes, real resets, scene-to-scene
-motion continuity, and an ending as considered as the opening. Run
-`videoedit studio lint <video>` for technical validity checks only; there is no
-automated aesthetic score.
+After individual moments work, run `videoedit studio snapshot <video>` and
+inspect the whole-video sequence: scale and density over time, distinct
+neighboring scenes, real resets, scene-to-scene motion continuity, CTA/caption
+clearance (`cta_safe_start_s`), and an ending as considered as the opening
+(with optional `outro_tail_s` when an end-card/CTA beat needs breathing room).
+Run `videoedit studio lint <video>` for technical validity checks only; there
+is no automated aesthetic score.
 
 Before marking any moment `READY_FOR_REVIEW`, verify in the rendered frames:
 

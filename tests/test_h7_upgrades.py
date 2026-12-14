@@ -808,7 +808,7 @@ def test_apply_behind_subject_kashida_respects_non_connecting_letters_and_forehe
     assert not any(f.code == "arabic-text-not-from-speech" for f in tools.lint(cdir))
 
 
-def test_h7_1_kashida_rule_and_first_reply_api_key_hints_in_instructions():
+def test_h7_1_kashida_rule_and_scoped_api_key_disclosure_in_instructions():
     claude_md = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     core_md = (REPO_ROOT / "agent" / "core_instructions.md").read_text(encoding="utf-8")
     adapter_md = (REPO_ROOT / "agent" / "adapters" / "claude.md").read_text(encoding="utf-8")
@@ -819,16 +819,20 @@ def test_h7_1_kashida_rule_and_first_reply_api_key_hints_in_instructions():
         assert "behind_subject" in text, label
         assert "without kashida" in text.lower(), label
 
-    # First-reply 2-line API key hints in all 3 instruction files
+    # Scoped API-key disclosure rule (setup/doctor/capability only; forbidden in errors/guard replies)
     for label, text in (
         ("CLAUDE.md", claude_md),
         ("agent/core_instructions.md", core_md),
         ("agent/adapters/claude.md", adapter_md),
     ):
+        low = text.lower()
         assert "GEMINI_API_KEY" in text, label
         assert "ELEVENLABS_API_KEY" in text, label
-        assert "first reply" in text.lower(), label
-        assert "offline" in text.lower() and "free" in text.lower(), label
+        assert "first-reply optional api keys hint" not in low, label
+        assert "first-reply optional api key hints" not in low, label
+        assert "videoedit setup" in low and "videoedit doctor" in low, label
+        assert "error" in low and "guard" in low, label
+        assert "offline" in low and "free" in low, label
 
 
 # ---------------------------------------------------------------------------
@@ -1048,5 +1052,86 @@ def test_asset_router_loads_repo_root_dotenv_fallback_with_proper_precedence(tmp
     assert doc["assets"][0]["status"] == ar.STATUS_PENDING_APPROVAL
     # Secret must never leak into persisted asset_manifest.json
     assert repo_key not in ar.asset_manifest_path(cdir).read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 9. Single-bundle `tools.render_stills()` and `videoedit studio snapshot` CLI
+# ---------------------------------------------------------------------------
+
+
+def test_render_stills_bundles_once_renders_five_stills_and_builds_contact_sheet(tmp_path: Path, monkeypatch):
+    from PIL import Image
+
+    cdir, ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=10.0)
+    fake_rt = type(
+        "FakeRT",
+        (),
+        {"remotion_cli": tmp_path / "remotion.cmd", "browser": str(tmp_path / "chrome.exe"), "ready": True},
+    )()
+    monkeypatch.setattr(tools.runtime_mod, "require_ready", lambda _ws: fake_rt)
+
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        recorded_cmds.append(list(cmd))
+        sub = cmd[1]
+        if sub == "bundle":
+            out_idx = cmd.index("--out-dir") + 1
+            Path(cmd[out_idx]).mkdir(parents=True, exist_ok=True)
+            (Path(cmd[out_idx]) / "index.html").write_text("<html></html>", encoding="utf-8")
+        elif sub == "still":
+            out_png = Path(cmd[4])
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (180, 320), (30, 80, 140)).save(out_png)
+        return type("Proc", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+
+    res = tools.render_stills(ws, cdir)
+    assert res.out_dir == cdir / "qa" / "snapshots"
+    assert len(res.frames) == 5
+    assert res.contact_sheet.is_file()
+    assert res.contact_sheet.parent == res.out_dir
+
+    # Critical perf invariant: `remotion bundle` called ONCE, `remotion still` called 5 times reusing that bundle dir
+    bundle_cmds = [c for c in recorded_cmds if c[1] == "bundle"]
+    still_cmds = [c for c in recorded_cmds if c[1] == "still"]
+    assert len(bundle_cmds) == 1
+    assert len(still_cmds) == 5
+    bundle_dir = bundle_cmds[0][bundle_cmds[0].index("--out-dir") + 1]
+    assert all(c[2] == bundle_dir for c in still_cmds)
+
+
+def test_cli_studio_snapshot_supports_manual_frames_override(tmp_path: Path, monkeypatch):
+    video = tmp_path / "talk.mp4"
+    video.write_bytes(b"stub")
+    cdir, _ws = _make_minimal_lint_workspace(tmp_path, fps=30.0, duration_s=10.0)
+    edit_dir = cdir.parent
+    (cdir / "manifest.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    monkeypatch.setattr(studio_cli, "_edit_dir", lambda _v: edit_dir)
+
+    seen: list[dict] = []
+
+    def fake_render_stills(ws_arg, cdir_arg, **kwargs):
+        seen.append(kwargs)
+        snap_dir = cdir_arg / "qa" / "snapshots"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        sheet = snap_dir / "snapshots-sheet.jpg"
+        sheet.write_bytes(b"jpg")
+        frames_arg = kwargs.get("frames") or [10, 60, 120, 180, 240]
+        return tools.SnapshotResult(
+            out_dir=snap_dir,
+            frames=[(f, round(f / 30.0, 3), snap_dir / f"still-f{f:05d}.png") for f in frames_arg],
+            contact_sheet=sheet,
+        )
+
+    monkeypatch.setattr(studio_cli.tools, "render_stills", fake_render_stills)
+
+    res = runner.invoke(cli_main.app, ["studio", "snapshot", str(video), "--frames", "0,45,90,150,250", "--json"])
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    assert data["ok"] is True
+    assert [f["frame"] for f in data["frames"]] == [0, 45, 90, 150, 250]
+    assert seen[-1]["frames"] == [0, 45, 90, 150, 250]
 
 

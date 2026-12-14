@@ -60,16 +60,14 @@ for the canonical wording) in the user's language, then end with an
 invitation to upload a video, send a script, or point at a scenes folder.
 Don't front-load CLI flags or package internals in that first answer.
 
-### First-reply optional API key hints (when keys are missing)
+### Optional API keys disclosure scope
 
-In your **very first reply** to a user, if both `GEMINI_API_KEY` and
-`ELEVENLABS_API_KEY` are missing from the environment and `.env`, include a
-concise **2-line tip** in the user's language:
-- Line 1: Mention that adding optional `GEMINI_API_KEY` unlocks AI visual
-  enrichment (bespoke image & scene generation) and `ELEVENLABS_API_KEY`
-  unlocks ultra-high-accuracy transcription.
-- Line 2: Reassure the user that everything runs **100% free and offline**
-  without either key (local Faster-Whisper + local/CC0/OFL assets).
+Restrict any mention of `GEMINI_API_KEY` and `ELEVENLABS_API_KEY` strictly to
+`videoedit setup` and `videoedit doctor` outputs or when the user directly asks
+about capabilities / optional cloud providers (noting that the tool runs **100%
+free and offline** without either key). **Never** include API key hints or
+mention `GEMINI_API_KEY` / `ELEVENLABS_API_KEY` inside error messages, guard
+rejections, or routine workflow replies.
 
 ## Natural-language workflow routing
 

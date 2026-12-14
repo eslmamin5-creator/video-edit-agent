@@ -39,31 +39,53 @@ break audio continuity.
 - **Never re-cut clean audio inside TSX:** Do not shift `clean.mp4` off frame `0`,
   change `playbackRate`, or drop speech segments inside the Remotion composition.
 
-## 3. Secondary Audio (`public/sfx/` and `public/audio/`)
+## 3. Secondary Audio (`public/sfx/` and `public/audio/`) & Strict Real-SFX Policy
 
+- **Strict Real-SFX Policy:** Always discover and stage real audio files via
+  `stage_audio_assets` (which scans case-insensitive project folders `sfx`,
+  `audio`, `sound effect`, `sound effects`, `sound_effects`, `music`, `bgm`,
+  brand audio folders, `VIDEOEDIT_USER_SFX_DIR`, and licensed CC0 packs) into
+  `workspace/public/sfx/`. Check `audio_inventory` in `manifest.json` /
+  `INSTRUCTIONS.md`: when core categories (such as `sub_bass_impact` or
+  `bg_music`) are missing, **ask the user before rendering** whether to supply
+  real files or proceed without them. **Never** synthesize fake SFX via
+  `ffmpeg -f lavfi` (`aevalsrc`, `anoisesrc`, `sine`) when real SFX files are
+  available (only `anullsrc` is permitted for technical silence padding/concat).
 - **Planned, not decorative:** Add sound effects or music only when `brief.md` /
   `production_brief.md` explicitly plans them for a clear editorial reason.
   **Intentional silence is a valid, often superior creative choice.** Never scatter
   random whooshes, pops, or background loops just to fill space.
-- **Licensed or user/brand-supplied assets only:** Stage approved sound files
-  under `workspace/public/sfx/` (or `workspace/public/audio/`) and reference them
-  via `staticFile("sfx/...")` (or `staticFile("audio/...")`). Zero unlicensed
+- **Licensed or user/brand-supplied assets only:** Reference staged sound files
+  under `workspace/public/sfx/` via `staticFile("sfx/...")`. Zero unlicensed
   downloads and zero remote audio URLs.
-- **Explicit volume and ducking under speech:** Always pass an explicit `volume`
-  prop on secondary `<Audio>` elements. Keep music/ambience well below speech
-  level and duck dynamically around spoken phrases using a deterministic
-  frame-based volume function:
+- **Hook Silence/Delay Rule & Dynamic Gain Balance:** Keep `bg_music` muted or
+  delayed through the opening hook (until `hookEndFrame`, typically the end of
+  the opening hook beat) so the speaker's first words and sharp hook accents cut
+  through cleanly. After the hook, fade `bg_music` in gently and hold it ducked
+  at **`0.06`–`0.08`** under speech, while crisp transient SFX hits/whooshes
+  sit at **`0.70`–`0.90`** for brief accent impact — always letting
+  `check_voice_clarity` serve as the final technical arbiter against clipping
+  (`>= -0.3 dBFS`) or overpowering speech clarity:
   ```tsx
-  <Audio
-    src={staticFile("sfx/subtle-bed.wav")}
-    volume={(f) =>
-      interpolate(f, [0, fadeFrames, duckStart, duckEnd], [0, 0.14, 0.14, 0.06], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      })
-    }
-  />
+  {/* Delay/mute bg_music during the hook, then duck at 0.06-0.08 under speech */}
+  <Sequence from={hookEndFrame}>
+    <Audio
+      src={staticFile("sfx/bg-music.mp3")}
+      volume={(f) =>
+        interpolate(f, [0, fadeInFrames], [0, 0.07], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      }
+    />
+  </Sequence>
+
+  {/* Short crisp SFX accent at 0.70-0.90 (verified by check_voice_clarity) */}
+  <Sequence from={impactFrame} durationInFrames={impactDurFrames}>
+    <Audio src={staticFile("sfx/sub-impact.wav")} volume={0.8} />
+  </Sequence>
   ```
 - **Verify speech intelligibility:** Listen to targeted preview renders (not just
-  contact-sheet stills) whenever secondary audio is introduced; if any SFX or bed
-  masks consonants or competes with the speaker, lower its gain or remove it.
+  contact-sheet stills) whenever secondary audio is introduced; if
+  `check_voice_clarity` flags clipping or speech masking, lower secondary gain
+  or remove competing layers immediately.

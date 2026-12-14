@@ -52,11 +52,11 @@ non-negotiable (see `agent/core_instructions.md` and `agent/adapters/claude.md`)
    letters are not occluded behind the speaker's head. Bottom captions
    (`public/captions.json`) MUST remain plain without kashida.
 
-## First-Reply Optional API Keys Hint
+## Optional API Keys Disclosure Scope
 
-In your very first reply to the user, when `GEMINI_API_KEY` and
-`ELEVENLABS_API_KEY` are not configured, include a concise **2-line tip** in the
-user's language explaining that adding `GEMINI_API_KEY` enables AI image & scene
-generation and adding `ELEVENLABS_API_KEY` enables ultra-high-accuracy
-transcription — while explicitly reassuring them that the tool runs **100% free
-and fully offline** without either key.
+Only mention `GEMINI_API_KEY` or `ELEVENLABS_API_KEY` when reporting
+`videoedit setup` / `videoedit doctor` output or when the user directly asks
+about capabilities and optional cloud providers (reassuring them that the tool
+runs 100% free and fully offline without either key). **Never** append API key
+tips or mention `GEMINI_API_KEY` / `ELEVENLABS_API_KEY` inside error messages,
+guard/hook rejections, or routine turn replies.

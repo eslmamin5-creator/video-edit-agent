@@ -365,3 +365,74 @@ def test_print_doctor_report_warns_on_conflicts_without_mutating_external_files(
         if p.is_file()
     }
     assert after_snapshot == before_snapshot
+
+
+# ---- 5. Remotion kit components & updated contract guidance -------------------------------------------------
+
+
+EXPECTED_KIT_COMPONENTS = (
+    "KineticIntercutIntro.tsx",
+    "LensFlareSweep.tsx",
+    "KashidaBehindSubject.tsx",
+    "GlossyPill3D.tsx",
+    "AmbientOverlayRoom.tsx",
+    "StudioPromptReveal.tsx",
+    "BrandCard3D.tsx",
+    "TelemetryBar.tsx",
+)
+
+
+def test_remotion_kit_components_are_original_clean_and_pass_lint(tmp_path, monkeypatch):
+    cdir, ws, manifest = _make_built_workspace(tmp_path, monkeypatch)
+    kit_dir = ws / "src" / "kit"
+    assert (kit_dir / "index.ts").is_file()
+
+    index_text = (kit_dir / "index.ts").read_text(encoding="utf-8")
+    for fname in EXPECTED_KIT_COMPONENTS:
+        comp_path = kit_dir / fname
+        assert comp_path.is_file(), f"Missing kit component in workspace: {fname}"
+        comp_name = fname[:-4]
+        assert comp_name in index_text, f"{comp_name} missing from src/kit/index.ts"
+        body = comp_path.read_text(encoding="utf-8")
+        assert "Math.random" not in body, fname
+        assert "staticFile(" not in body, fname
+        assert not re.search(r"[\u0600-\u06ff]", body), f"Hardcoded Arabic found in {fname}"
+
+    # Specific architectural invariants on kit components
+    kashida_src = (kit_dir / "KashidaBehindSubject.tsx").read_text(encoding="utf-8")
+    assert "applyBehindSubjectKashida" in kashida_src
+    assert "behindSubjectYLayout" in kashida_src
+    assert "../arabicKashida" in kashida_src
+
+    room_src = (kit_dir / "AmbientOverlayRoom.tsx").read_text(encoding="utf-8")
+    assert "0.72" in room_src and "matrix" in room_src
+
+    prompt_src = (kit_dir / "StudioPromptReveal.tsx").read_text(encoding="utf-8")
+    assert 'whiteSpace: "nowrap"' in prompt_src
+
+    # Running tools.lint() over the freshly staged workspace with src/kit/ emits zero kit errors/warnings
+    findings = tools.lint(cdir, clean_sha=manifest["clean"]["sha"])
+    kit_findings = [f for f in findings if "src/kit/" in f.message]
+    assert kit_findings == [], kit_findings
+
+
+def test_guidance_docs_document_kit_snapshot_hook_audio_policy_and_bidi_nowrap():
+    gdir = cm.guidance_dir()
+    remotion_02 = (gdir / "02_remotion.md").read_text(encoding="utf-8")
+    brief_03 = (gdir / "03_brief_and_qa.md").read_text(encoding="utf-8")
+    audio_doc = (gdir / "remotion_contract" / "audio_and_sync.md").read_text(encoding="utf-8")
+    arabic_doc = (gdir / "remotion_contract" / "arabic_rtl_and_typography.md").read_text(encoding="utf-8")
+
+    assert "src/kit/" in remotion_02
+    assert "videoedit studio snapshot" in remotion_02
+    assert "videoedit studio snapshot" in brief_03
+
+    assert "subtle-bed.wav" not in audio_doc
+    assert "0.14" not in audio_doc
+    assert "0.06" in audio_doc and "0.08" in audio_doc
+    assert "0.70" in audio_doc and "0.90" in audio_doc
+    assert "Strict Real-SFX" in audio_doc
+    assert "check_voice_clarity" in audio_doc
+
+    assert 'whiteSpace: "nowrap"' in arabic_doc
+    assert "white-space: nowrap" in arabic_doc

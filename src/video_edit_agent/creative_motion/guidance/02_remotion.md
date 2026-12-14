@@ -108,8 +108,9 @@ Read all five contract modules before authoring or revising workspace TSX:
 ## Layout of `src/`
 
 - `src/index.ts` registers the Remotion root.
-- `src/Root.tsx` declares compositions using `public/meta.json`.
+- `src/Root.tsx` declares compositions using `public/meta.json` (or `recommended_duration_frames` when `production_brief.json` specifies a non-zero `outro_tail_s`).
 - `src/Main.tsx` composes the full clean timeline.
+- `src/kit/` (`src/kit/index.ts`) provides 8 optional, MIT-pure, frame-deterministic Remotion TSX building blocks (`KineticIntercutIntro`, `LensFlareSweep`, `KashidaBehindSubject`, `GlossyPill3D`, `AmbientOverlayRoom`, `StudioPromptReveal`, `BrandCard3D`, `TelemetryBar`). Use them selectively only when they fit the approved creative brief—they are optional primitives, never mandatory templates.
 - Split individual designed beats into modular files under `src/moments/*.tsx`
   and shared visual helpers under `src/components/*.tsx` so dependency-bound
   stale detection stays scoped to each moment.
@@ -124,9 +125,13 @@ Read all five contract modules before authoring or revising workspace TSX:
 - `videoedit studio relink <video> [--apply]` migrates an older workspace onto
   `shared_remotion` without downloading; the previous `node_modules` is preserved
   under `creative/_runtime_backup/`.
-- `videoedit studio review <video>` launches Remotion Studio locally on the
-  staged workspace for user visual inspection. It never renders, installs, or
-  records approval; feedback and approval happen in chat with `--user-quote`.
+- `videoedit studio snapshot <video> [--frames 0,30,90,...]` bundles the
+  workspace once and renders 5 critical QA stills + a contact sheet into
+  `edit/creative/qa/snapshots/` BEFORE launching `videoedit studio preview`.
+- `videoedit studio preview <video>` (alias of `videoedit studio review <video>`)
+  launches Remotion Studio locally on the staged workspace for user visual
+  inspection. It never renders, installs, or records approval; feedback and
+  approval happen in chat with `--user-quote`.
 - Remotion's license has conditions for some organizations. This product does not
   make legal determinations on your behalf; review
   https://www.remotion.dev/docs/license.

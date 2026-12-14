@@ -18,8 +18,22 @@ integrity, safe zones, and verbatim dialect fidelity is mandatory on every frame
   ```
   Without explicit `dir` / `<bdi>` isolation, punctuation (`.`, `%`, `+`, `:`,
   parentheses) attaches to the wrong side of the run.
-- Check punctuation placement visually in rendered frames for every mixed-script
-  line.
+- **Multi-word Latin phrases inside Arabic (`whiteSpace: "nowrap"`):** Whenever a
+  multi-word English/Latin phrase (such as `Claude Code`, `Google Fonts`, or
+  `AI Video Agent`) sits inside an Arabic sentence, add `whiteSpace: "nowrap"`
+  (`white-space: nowrap`) on its `<span dir="ltr">` or `<bdi dir="ltr">`
+  wrapper so line breaks never split the Latin phrase across lines in reversed
+  visual order:
+  ```tsx
+  <p dir="rtl" style={{direction: "rtl"}}>
+    شغّلناه جوا <bdi dir="ltr" style={{whiteSpace: "nowrap"}}>Claude Code</bdi> مباشرة
+  </p>
+  ```
+  `videoedit studio lint` emits a lightweight `bidi-ltr-missing-nowrap` warning
+  when a `<span dir="ltr">` or `<bdi dir="ltr">` contains a multi-word Latin
+  phrase without `whiteSpace: "nowrap"`.
+- Check punctuation placement and line-wrapping visually in rendered frames for
+  every mixed-script line.
 
 ## 2. Native Browser Arabic Shaping Rules
 

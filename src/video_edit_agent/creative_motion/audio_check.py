@@ -294,6 +294,22 @@ def _dur(stream: dict, fallback: float | None) -> float | None:
         return fallback
 
 
+def _outro_tail_from_brief(creative_dir: Path | None) -> float:
+    if creative_dir is None:
+        return 0.0
+    pb_json = Path(creative_dir) / "production_brief.json"
+    if not pb_json.is_file():
+        return 0.0
+    try:
+        doc = json.loads(pb_json.read_text(encoding="utf-8"))
+        raw = doc.get("outro_tail_s") if isinstance(doc, dict) else None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            return max(0.0, float(raw))
+    except (OSError, ValueError):
+        pass
+    return 0.0
+
+
 def check_render_audio(
     rendered: Path,
     clean_video: Path | None,
@@ -301,6 +317,7 @@ def check_render_audio(
     expect_audio: bool | None = None,
     allow_silent: bool = False,
     creative_dir: Path | None = None,
+    outro_tail_s: float | None = None,
     check_clarity: bool = True,
 ) -> AudioCheck:
     """Validates `rendered` against the clean video it was built from. `expect_audio` overrides the default
@@ -330,12 +347,19 @@ def check_render_audio(
         )
         return res
     a, v = res.audio_duration_s, res.video_duration_s
-    if a is not None and v is not None and a < v - max(_ABS_TOL, _REL_TOL * v):
-        res.ok = False
-        res.problems.append(
-            f"The audio track is {a:.1f}s but the video is {v:.1f}s: the speech stops early. "
-            "Check the <Audio> element covers the whole composition."
-        )
+    eff_tail = (
+        max(0.0, float(outro_tail_s))
+        if outro_tail_s is not None
+        else _outro_tail_from_brief(creative_dir)
+    )
+    if a is not None and v is not None:
+        effective_v = max(0.0, v - eff_tail)
+        if a < effective_v - max(_ABS_TOL, _REL_TOL * v):
+            res.ok = False
+            res.problems.append(
+                f"The audio track is {a:.1f}s but the video is {v:.1f}s: the speech stops early. "
+                "Check the <Audio> element covers the whole composition."
+            )
     if res.ok and res.has_audio and check_clarity and not allow_silent:
         clarity_ok, clarity_warnings, render_metrics, ref_metrics = check_voice_clarity(
             rendered,

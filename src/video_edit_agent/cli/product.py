@@ -98,6 +98,8 @@ def open_project(
         _out("  (skipped earlier output: " + ", ".join(inv.excluded[:6]) + ")")
     if inv.fonts or inv.logos or inv.guides:
         _out(f"  brand: {len(inv.logos)} logo(s), {len(inv.fonts)} font(s), {len(inv.guides)} guide(s)")
+    if inv.audio:
+        _out(f"  audio: {len(inv.audio)} audio/SFX file(s)")
     home.remember_project(inv.folder, inv.source)
     for line in status_mod.render_status(status_mod.collect_status(p), lang):
         _out(line)

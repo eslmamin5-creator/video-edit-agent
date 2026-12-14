@@ -57,6 +57,19 @@ DIRECT_REMOTION_BYPASS_RE = re.compile(
     re.IGNORECASE,
 )
 
+FFMPEG_LAVFI_FLAG_RE = re.compile(r"(?:^|\s)-f\s+lavfi\b", re.IGNORECASE)
+FFMPEG_SYNTH_SFX_RE = re.compile(r"\b(?:aevalsrc|anoisesrc|sine)\b", re.IGNORECASE)
+AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"})
+REAL_SFX_SUBDIRS = frozenset({
+    "sfx",
+    "audio",
+    "sound effect",
+    "sound effects",
+    "sound_effects",
+    "music",
+    "bgm",
+})
+
 BASH_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 MSYS_DRIVE_RE = re.compile(r"^/([a-zA-Z])(?:/(.*))?$")
 WINDOWS_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]")
@@ -111,6 +124,11 @@ PROJECT_SUBDIRS = frozenset({
     "assets",
     "audio",
     "sfx",
+    "sound effect",
+    "sound effects",
+    "sound_effects",
+    "music",
+    "bgm",
     "output",
     "renders",
     "cache",
@@ -284,6 +302,85 @@ def _project_root_from_inside(path: Path) -> Path:
     return cur
 
 
+def _iter_user_text_chunks(obj: object) -> list[str]:
+    """Extract user text strings recursively from a Claude transcript JSONL entry."""
+    chunks: list[str] = []
+    if isinstance(obj, str):
+        if obj.strip():
+            chunks.append(obj)
+        return chunks
+    if isinstance(obj, list):
+        for item in obj:
+            chunks.extend(_iter_user_text_chunks(item))
+        return chunks
+    if isinstance(obj, Mapping):
+        if "message" in obj and isinstance(obj["message"], Mapping):
+            content = obj["message"].get("content")
+            if content is not None:
+                chunks.extend(_iter_user_text_chunks(content))
+                return chunks
+        if "content" in obj:
+            chunks.extend(_iter_user_text_chunks(obj["content"]))
+            return chunks
+        if "text" in obj and isinstance(obj["text"], str):
+            chunks.append(obj["text"])
+            return chunks
+        for key, val in obj.items():
+            if key in ("type", "role", "uuid", "parentUuid", "sessionId", "timestamp", "cwd"):
+                continue
+            chunks.extend(_iter_user_text_chunks(val))
+    return chunks
+
+
+def _candidate_paths_from_text(text: str, *, windows_style: bool) -> list[str]:
+    """Return path-like strings in order of appearance (supports paths containing spaces)."""
+    found: list[str] = []
+    quoted_re = re.compile(
+        r'"([A-Za-z]:[/\\][^"\r\n]+|/[a-zA-Z]/[^"\r\n]+|/[^"\r\n]+)"'
+        r"|'([A-Za-z]:[/\\][^'\r\n]+|/[a-zA-Z]/[^'\r\n]+|/[^'\r\n]+)'"
+    )
+    for m in quoted_re.finditer(text):
+        val = (m.group(1) or m.group(2) or "").strip()
+        if val:
+            found.append(val)
+
+    unquoted_re = re.compile(
+        r"(?:[A-Za-z]:[/\\][^\"'\r\n<>|*?;,]+|/[a-zA-Z]/[^\"'\r\n<>|*?;,]+)"
+        if windows_style
+        else r"(?:[A-Za-z]:[/\\][^\"'\r\n<>|*?;,]+|/[A-Za-z0-9_.-][^\"'\r\n<>|*?;,]*)"
+    )
+    for m in unquoted_re.finditer(text):
+        span = m.group(0).strip().rstrip(".,;:!?)]}")
+        if span:
+            found.append(span)
+    return found
+
+
+def _resolve_existing_candidate(
+    raw_cand: str,
+    base_cwd: Path,
+    repo_roots: list[Path],
+    infra_roots: list[Path],
+    *,
+    windows_style: bool,
+) -> Path | None:
+    """Resolve `raw_cand` (shrinking trailing words if an unquoted path with spaces had prose after it)."""
+    parts = raw_cand.split()
+    max_shrink = min(len(parts), 12)
+    for drop in range(max_shrink):
+        piece = " ".join(parts[: len(parts) - drop]).strip().rstrip(".,;:!?)]}")
+        if not piece:
+            continue
+        cand = _resolve_path(piece, base_cwd, windows_style=windows_style)
+        if _is_within_any(cand, repo_roots) or _is_within_any(cand, infra_roots):
+            continue
+        if any(_is_within(r, cand) for r in repo_roots):
+            continue
+        if cand.exists():
+            return _project_root_from_inside(cand)
+    return None
+
+
 def _extract_target_from_transcript(
     transcript_path: str | None,
     base_cwd: Path,
@@ -291,21 +388,20 @@ def _extract_target_from_transcript(
     infra_roots: list[Path],
     *,
     windows_style: bool,
-) -> Path | None:
+) -> tuple[Path | None, float | None]:
+    """Scan the tail of the transcript in reverse and return `(latest_user_project_root, transcript_mtime)`."""
     if not transcript_path:
-        return None
+        return None, None
     tp = Path(transcript_path)
     if not tp.is_file():
-        return None
+        return None, None
     try:
-        lines = tp.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]
+        tx_mtime = tp.stat().st_mtime
+        lines = tp.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
-        return None
+        return None, None
 
-    path_re = re.compile(
-        r"""(?:"([A-Za-z]:[/\\][^"\r\n]+|/[a-zA-Z]/[^"\r\n]+|/[^"\r\n]+)"|'([A-Za-z]:[/\\][^'\r\n]+|/[a-zA-Z]/[^'\r\n]+|/[^'\r\n]+)'|([A-Za-z]:[/\\][^\s"'<>|]+))"""
-    )
-    for line in lines:
+    for line in reversed(lines[-500:]):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -315,17 +411,43 @@ def _extract_target_from_transcript(
         role = entry.get("type") or (entry.get("message") or {}).get("role")
         if role != "user":
             continue
-        raw_text = json.dumps(entry, ensure_ascii=False)
-        for match in path_re.finditer(raw_text):
-            cand_str = next((g for g in match.groups() if g), "")
-            if not cand_str:
-                continue
-            cand = _resolve_path(cand_str, base_cwd, windows_style=windows_style)
-            if _is_within_any(cand, repo_roots) or _is_within_any(cand, infra_roots):
-                continue
-            if cand.exists():
-                return _project_root_from_inside(cand)
-    return None
+        chunks = _iter_user_text_chunks(entry)
+        for chunk in reversed(chunks):
+            candidates = _candidate_paths_from_text(chunk, windows_style=windows_style)
+            for cand_str in reversed(candidates):
+                resolved = _resolve_existing_candidate(
+                    cand_str,
+                    base_cwd,
+                    repo_roots,
+                    infra_roots,
+                    windows_style=windows_style,
+                )
+                if resolved is not None:
+                    return resolved, tx_mtime
+    return None, tx_mtime
+
+
+def _read_last_project(
+    env: Mapping[str, str],
+    base_cwd: Path,
+    repo_roots: list[Path],
+    *,
+    windows_style: bool,
+) -> tuple[Path | None, float | None]:
+    last_file = _user_data_dir(env) / "last_project.json"
+    if not last_file.is_file():
+        return None, None
+    try:
+        mtime = last_file.stat().st_mtime
+        doc = json.loads(last_file.read_text(encoding="utf-8"))
+        folder = str(doc.get("folder", "")).strip() if isinstance(doc, dict) else ""
+        if folder:
+            resolved = _resolve_path(folder, base_cwd, windows_style=windows_style)
+            if not _is_within_any(resolved, repo_roots):
+                return _project_root_from_inside(resolved), mtime
+    except (OSError, ValueError):
+        pass
+    return None, None
 
 
 def _resolve_target_video_dir(
@@ -337,43 +459,49 @@ def _resolve_target_video_dir(
     *,
     windows_style: bool,
 ) -> tuple[Path | None, bool]:
-    """Return `(target_video_dir, is_session_pinned)`."""
+    """Return `(target_video_dir, is_env_pinned)`.
+
+    `is_env_pinned` is True ONLY when explicitly pinned via `VIDEOEDIT_TARGET_DIR` /
+    `CLAUDE_TARGET_VIDEO_DIR` (e.g. isolation tests). Otherwise `videoedit open <single_dir>`
+    is allowed to switch the active project.
+    """
     for env_key in ("VIDEOEDIT_TARGET_DIR", "CLAUDE_TARGET_VIDEO_DIR"):
         raw = (env.get(env_key) or "").strip()
         if raw:
             resolved = _resolve_path(raw, base_cwd, windows_style=windows_style)
             return _project_root_from_inside(resolved), True
 
-    # If cwd itself is inside a video folder outside the repo and infra roots, pin to it.
+    # If cwd itself is inside a video folder outside the repo and infra roots, track it.
     if (
         not _is_within_any(base_cwd, repo_roots)
         and not _is_within_any(base_cwd, infra_roots)
         and not any(_is_within(r, base_cwd) for r in repo_roots)
     ):
-        return _project_root_from_inside(base_cwd), True
+        return _project_root_from_inside(base_cwd), False
 
     transcript_path = payload.get("transcript_path")
-    from_tx = _extract_target_from_transcript(
+    from_tx, tx_mtime = _extract_target_from_transcript(
         str(transcript_path) if isinstance(transcript_path, str) else None,
         base_cwd,
         repo_roots,
         infra_roots,
         windows_style=windows_style,
     )
-    if from_tx is not None:
-        return from_tx, True
+    from_last, last_mtime = _read_last_project(
+        env,
+        base_cwd,
+        repo_roots,
+        windows_style=windows_style,
+    )
 
-    last_file = _user_data_dir(env) / "last_project.json"
-    if last_file.is_file():
-        try:
-            doc = json.loads(last_file.read_text(encoding="utf-8"))
-            folder = str(doc.get("folder", "")).strip() if isinstance(doc, dict) else ""
-            if folder:
-                resolved = _resolve_path(folder, base_cwd, windows_style=windows_style)
-                if not _is_within_any(resolved, repo_roots):
-                    return _project_root_from_inside(resolved), False
-        except (OSError, ValueError):
-            pass
+    if from_tx is not None and from_last is not None:
+        if last_mtime is not None and tx_mtime is not None and last_mtime > tx_mtime:
+            return from_last, False
+        return from_tx, False
+    if from_tx is not None:
+        return from_tx, False
+    if from_last is not None:
+        return from_last, False
 
     return None, False
 
@@ -703,6 +831,91 @@ def _looks_like_path_token(tok: str, *, windows_style: bool) -> bool:
     return bool(tok.startswith("/") and tok.count("/") >= 2)
 
 
+def _dir_has_real_audio_files(folder: Path) -> bool:
+    if not folder.is_dir():
+        return False
+    try:
+        for p in folder.rglob("*"):
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_EXTS:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _project_has_real_sfx(project_dir: Path | None, env: Mapping[str, str]) -> bool:
+    """True when real audio/SFX files exist in the project, staged public/sfx, or VIDEOEDIT_USER_SFX_DIR."""
+    if project_dir is not None and project_dir.is_dir():
+        try:
+            for child in project_dir.iterdir():
+                if (
+                    child.is_dir()
+                    and child.name.lower() in REAL_SFX_SUBDIRS
+                    and _dir_has_real_audio_files(child)
+                ):
+                    return True
+        except OSError:
+            pass
+        for extra in (
+            project_dir / "brand" / "sfx",
+            project_dir / "brand" / "audio",
+            project_dir / "edit" / "creative" / "workspace" / "public" / "sfx",
+        ):
+            if _dir_has_real_audio_files(extra):
+                return True
+    user_sfx_raw = (env.get("VIDEOEDIT_USER_SFX_DIR") or "").strip().strip('"').strip("'")
+    return bool(user_sfx_raw and _dir_has_real_audio_files(Path(user_sfx_raw)))
+
+
+def _check_ffmpeg_synth_sfx(
+    seg: str,
+    tokens: list[str],
+    *,
+    active_cwd: Path,
+    repo_roots: list[Path],
+    infra_roots: list[Path],
+    target_video_dir: Path | None,
+    env: Mapping[str, str],
+    windows_style: bool,
+) -> GuardDecision:
+    """Block `ffmpeg -f lavfi` SFX synthesis (`aevalsrc`/`anoisesrc`/`sine`) when real SFX files exist.
+
+    Explicitly exempts `anullsrc` (silence padding/concat).
+    """
+    first_name = Path(tokens[0].replace("\\", "/")).name.lower()
+    if first_name not in ("ffmpeg", "ffmpeg.exe"):
+        return _allow()
+    if not FFMPEG_LAVFI_FLAG_RE.search(seg):
+        return _allow()
+    synth_match = FFMPEG_SYNTH_SFX_RE.search(seg)
+    if synth_match is None:
+        # Allows `anullsrc` (silence generation for padding/concat) and non-synth filters.
+        return _allow()
+
+    candidate_projects: list[Path] = []
+    if target_video_dir is not None:
+        candidate_projects.append(target_video_dir)
+    if not _is_within_any(active_cwd, repo_roots) and not _is_within_any(active_cwd, infra_roots):
+        candidate_projects.append(_project_root_from_inside(active_cwd))
+    for tok in tokens[1:]:
+        clean_tok = tok.lstrip("><|")
+        if _looks_like_path_token(clean_tok, windows_style=windows_style):
+            resolved = _resolve_path(clean_tok, active_cwd, windows_style=windows_style)
+            if not _is_within_any(resolved, repo_roots) and not _is_within_any(resolved, infra_roots):
+                candidate_projects.append(_project_root_from_inside(resolved))
+
+    for proj in candidate_projects:
+        if _project_has_real_sfx(proj, env):
+            return _deny(
+                f"BLOCKED by claude_pretool_guard: Synthesizing SFX with 'ffmpeg -f lavfi' "
+                f"('{synth_match.group(0)}') inside project '{proj}' is forbidden when real SFX "
+                f"files are available. Stage and use real audio assets via 'stage_audio_assets' "
+                f"under 'edit/creative/workspace/public/sfx/' instead (silence padding via "
+                f"'anullsrc' remains allowed)."
+            )
+    return _allow()
+
+
 def _check_bash_command(
     command: str,
     *,
@@ -711,6 +924,7 @@ def _check_bash_command(
     infra_roots: list[Path],
     target_video_dir: Path | None,
     target_is_pinned: bool,
+    env: Mapping[str, str],
     windows_style: bool,
 ) -> GuardDecision:
     if not command.strip():
@@ -819,6 +1033,21 @@ def _check_bash_command(
                             f"rendering with '{label}' is forbidden. Use 'videoedit studio' and "
                             f"Remotion TSX ('edit/creative/workspace/src/') instead."
                         )
+
+        # Rule 1d (Bash): Block `ffmpeg -f lavfi` SFX synthesis when real SFX files exist (exempt `anullsrc`).
+        if not is_pytest_or_ruff and not is_git:
+            sfx_decision = _check_ffmpeg_synth_sfx(
+                seg,
+                tokens,
+                active_cwd=active_cwd,
+                repo_roots=repo_roots,
+                infra_roots=infra_roots,
+                target_video_dir=target_video_dir,
+                env=env,
+                windows_style=windows_style,
+            )
+            if not sfx_decision.allowed:
+                return sfx_decision
 
         # Rule 2 (Bash): Gate `videoedit studio render` and `videoedit full-review render`.
         render_kind, render_target = _detect_videoedit_render_target(
@@ -980,6 +1209,7 @@ def evaluate_hook(
             infra_roots=infra_roots,
             target_video_dir=target_video_dir,
             target_is_pinned=target_is_pinned,
+            env=eff_env,
             windows_style=windows_style,
         )
 

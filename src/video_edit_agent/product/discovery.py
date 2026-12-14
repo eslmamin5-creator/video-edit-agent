@@ -10,12 +10,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
 DOC_EXTS = {".pdf", ".docx", ".doc"}
 TEXT_EXTS = {".txt", ".md"}
 REF_DIRS = {"refs", "references", "reference", "ريفرنس", "مراجع"}
 BRAND_DIRS = {"brand", "branding", "assets", "logo", "logos", "fonts", "هوية"}
+AUDIO_DIRS = {"sfx", "audio", "sound effect", "sound effects", "sound_effects", "music", "bgm"}
 # Folders the agent (or tools) produced or that are never project material.
 GENERATED_DIRS = {
     "edit", "output", "outputs", "export", "exports", "render", "renders", "cache", "node_modules", ".git",
@@ -45,6 +47,7 @@ class ProjectInventory:
     fonts: list[str] = field(default_factory=list)
     scripts: list[str] = field(default_factory=list)
     guides: list[str] = field(default_factory=list)        # PDF/DOCX brand or style guides
+    audio: list[str] = field(default_factory=list)         # user SFX, music, and audio library files
     other_images: list[str] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)      # generated folders / earlier outputs that were skipped
     ambiguities: list[Ambiguity] = field(default_factory=list)
@@ -119,6 +122,8 @@ def discover_project(target: Path | str) -> ProjectInventory:
                 root_videos.append(p)
             elif not in_brand:
                 inv.excluded.append(rel)  # nested video outside refs/brand: not guessed to be the source
+        elif ext in AUDIO_EXTS:
+            inv.audio.append(rel)
         elif ext in IMAGE_EXTS:
             if in_refs:
                 inv.references.append(rel)

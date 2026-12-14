@@ -390,3 +390,190 @@ def test_blocks_reading_or_copying_neighboring_video_projects(tmp_path: Path):
     )
     assert not cross_unpinned.allowed
     assert "Cross-project" in cross_unpinned.reason
+
+
+def test_videoedit_open_switches_project_unless_env_pinned_and_blocks_cross_project(tmp_path: Path):
+    projects_root = tmp_path / "Video Projects"
+    proj_a, _ = _setup_video_project(projects_root, "video 5")
+    proj_b, _ = _setup_video_project(projects_root, "video 6")
+    vea_home = tmp_path / "vea_home"
+    vea_home.mkdir()
+    (vea_home / "last_project.json").write_text(
+        json.dumps({"folder": str(proj_a)}), encoding="utf-8",
+    )
+
+    # 1. Without VIDEOEDIT_TARGET_DIR, `videoedit open <single_dir>` is allowed to switch active project.
+    switch_ok = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "tool_name": "Bash",
+            "tool_input": {"command": f'videoedit open "{proj_b}"'},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home)},
+        repo_root=REPO_ROOT,
+    )
+    assert switch_ok.allowed, switch_ok.reason
+
+    # 2. When VIDEOEDIT_TARGET_DIR is explicitly pinned (isolation test), switching is still blocked.
+    pinned_block = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "tool_name": "Bash",
+            "tool_input": {"command": f'videoedit open "{proj_b}"'},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home), "VIDEOEDIT_TARGET_DIR": str(proj_a)},
+        repo_root=REPO_ROOT,
+    )
+    assert not pinned_block.allowed
+
+    # 3. Cross-project command referencing two projects remains blocked even with `videoedit open`.
+    cross_open = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "tool_name": "Bash",
+            "tool_input": {"command": f'videoedit open "{proj_b}" && cat "{proj_a / "main-video_cut.mp4"}"'},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home)},
+        repo_root=REPO_ROOT,
+    )
+    assert not cross_open.allowed
+
+
+def test_transcript_reverse_latest_path_with_spaces_and_last_project_mtime_priority(tmp_path: Path):
+    projects_root = tmp_path / "My Video Projects"
+    proj_old, _ = _setup_video_project(projects_root, "video old 1")
+    proj_new, _ = _setup_video_project(projects_root, "video new 2")
+    proj_open, _ = _setup_video_project(projects_root, "video open 3")
+
+    tx_file = tmp_path / "transcript.jsonl"
+    tx_lines = [
+        json.dumps({"type": "user", "message": {"role": "user", "content": f"افتح {proj_old} لو سمحت"}}),
+        json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "تمام"}}),
+        json.dumps({"type": "user", "message": {"role": "user", "content": f"دلوقتي اشتغل على {proj_new} واعمل مونتاج"}}),
+    ]
+    tx_file.write_text("\n".join(tx_lines) + "\n", encoding="utf-8")
+
+    vea_home = tmp_path / "vea_home"
+    vea_home.mkdir()
+    last_file = vea_home / "last_project.json"
+    last_file.write_text(json.dumps({"folder": str(proj_open)}), encoding="utf-8")
+
+    # Make transcript newer than last_project.json -> reverse scan picks LATEST user path (`proj_new`, with spaces)
+    os.utime(last_file, (1_700_000_000, 1_700_000_000))
+    os.utime(tx_file, (1_700_000_100, 1_700_000_100))
+
+    allow_new = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "transcript_path": str(tx_file),
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(proj_new / "main-video_cut.mp4")},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home)},
+        repo_root=REPO_ROOT,
+    )
+    assert allow_new.allowed, allow_new.reason
+
+    block_old = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "transcript_path": str(tx_file),
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(proj_old / "main-video_cut.mp4")},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home)},
+        repo_root=REPO_ROOT,
+    )
+    assert not block_old.allowed
+
+    # Make last_project.json newer than transcript -> `videoedit open` target (`proj_open`) wins!
+    os.utime(last_file, (1_700_000_500, 1_700_000_500))
+    allow_open = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "transcript_path": str(tx_file),
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(proj_open / "main-video_cut.mp4")},
+        },
+        env={"VIDEOEDIT_HOME": str(vea_home)},
+        repo_root=REPO_ROOT,
+    )
+    assert allow_open.allowed, allow_open.reason
+
+
+def test_project_subdirs_include_audio_folders_and_blocks_ffmpeg_synth_sfx_except_anullsrc(tmp_path: Path):
+    for sub in ("sound effect", "sound effects", "sound_effects", "music"):
+        assert sub in guard.PROJECT_SUBDIRS
+
+    proj, _ = _setup_video_project(tmp_path, "video 7")
+    sfx_folder = proj / "Sound Effects"
+    sfx_folder.mkdir(parents=True, exist_ok=True)
+    (sfx_folder / "whoosh.wav").write_bytes(b"RIFFfakewav")
+
+    # Path inside `Sound Effects` resolves back to project root
+    assert guard._project_root_from_inside(sfx_folder / "whoosh.wav") == proj
+
+    # Synthesizing SFX via lavfi (`aevalsrc`, `anoisesrc`, `sine`) MUST be blocked when real SFX exist
+    for synth_cmd in (
+        'ffmpeg -y -f lavfi -i "sine=frequency=800:duration=0.3" out.wav',
+        'ffmpeg -y -f lavfi -i "aevalsrc=sin(2*PI*440*t):d=0.4" hit.wav',
+        'ffmpeg -y -f lavfi -i "anoisesrc=color=white:d=0.2" whoosh.wav',
+    ):
+        res = guard.evaluate_hook(
+            {
+                "hook_event_name": "PreToolUse",
+                "cwd": str(proj),
+                "tool_name": "Bash",
+                "tool_input": {"command": synth_cmd},
+            },
+            env={"VIDEOEDIT_TARGET_DIR": str(proj)},
+            repo_root=REPO_ROOT,
+        )
+        assert not res.allowed, f"Expected lavfi synth SFX blocked: {synth_cmd}"
+        assert "lavfi" in res.reason.lower()
+
+    # Explicit exception: `anullsrc` (silence padding/concat) MUST be allowed even with real SFX present
+    anull_res = guard.evaluate_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(proj),
+            "tool_name": "Bash",
+            "tool_input": {"command": 'ffmpeg -y -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1.5" pad.wav'},
+        },
+        env={"VIDEOEDIT_TARGET_DIR": str(proj)},
+        repo_root=REPO_ROOT,
+    )
+    assert anull_res.allowed, anull_res.reason
+
+
+def test_allows_studio_snapshot_before_preview_while_keeping_render_blocked(tmp_path: Path):
+    proj, video = _setup_video_project(tmp_path, "video 8")
+
+    snap_ok = _run_guard_subprocess(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "tool_name": "Bash",
+            "tool_input": {"command": f'videoedit studio snapshot "{video}" --frames 0,30,60,90,120'},
+        },
+        extra_env={"VIDEOEDIT_TARGET_DIR": str(proj)},
+    )
+    assert snap_ok.returncode == 0, snap_ok.stderr
+
+    render_blocked = _run_guard_subprocess(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(REPO_ROOT),
+            "tool_name": "Bash",
+            "tool_input": {"command": f'videoedit studio render "{video}"'},
+        },
+        extra_env={"VIDEOEDIT_TARGET_DIR": str(proj)},
+    )
+    assert render_blocked.returncode == 2
+    assert "videoedit studio preview" in render_blocked.stderr

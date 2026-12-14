@@ -6,10 +6,12 @@ import json
 import math
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from video_edit_agent.core import temp_root as temp_mod
+from video_edit_agent.creative_motion import frames as frames_mod
 from video_edit_agent.creative_motion import moments as moments_mod
 from video_edit_agent.creative_motion import runtime as runtime_mod
 from video_edit_agent.creative_motion.runtime import StudioUnavailable
@@ -26,6 +28,15 @@ _UNSEEDED_RANDOM_RE = re.compile(r"\bMath\.random\s*\(")
 _TIMER_MOTION_RE = re.compile(r"\b(?:setTimeout|setInterval|requestAnimationFrame)\s*\(")
 _CSS_ANIMATION_RE = re.compile(r"(?<![\w-])(?:transition|animation)\s*:")
 _FORBIDDEN_REMOTION_CLI_RE = re.compile(r"\bnpx\s+remotion\b", re.IGNORECASE)
+_LTR_SPAN_BDI_RE = re.compile(
+    r"<(?P<tag>span|bdi)\b(?P<attrs>[^>]*)>(?P<body>.*?)</(?P=tag)>",
+    re.DOTALL,
+)
+_DIR_LTR_RE = re.compile(r"""\bdir\s*=\s*(?:\{\s*)?["']ltr["'](?:\s*\})?""", re.IGNORECASE)
+_NOWRAP_RE = re.compile(r"""(?:whiteSpace\s*:\s*["']nowrap["']|white-space\s*:\s*nowrap|whitespace-nowrap)""", re.IGNORECASE)
+_MULTIWORD_LATIN_INNER_RE = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9.+/_-]*(?:[ \t]+[A-Za-z0-9][A-Za-z0-9.+/_-]*)+\b"
+)
 
 
 def _meta(workspace: Path) -> dict:
@@ -109,6 +120,206 @@ def _project_temp(workspace: Path) -> temp_mod.TempRoot:
     project_dir = ws.parents[2] if len(ws.parents) > 2 else None
     cfg = AppConfig.load(project_dir=project_dir) if project_dir is not None else None
     return temp_mod.resolve_temp_root(config=cfg, edit_dir=ws.parents[1] if len(ws.parents) > 1 else None)
+
+
+# --- snapshot stills (single bundle + N remotion still + contact sheet) --------------------------------------
+
+
+@dataclass
+class SnapshotResult:
+    out_dir: Path
+    frames: list[tuple[int, float, Path]]  # (frame_index, time_s, png_path)
+    contact_sheet: Path
+
+
+def select_critical_frames(
+    creative_dir: Path,
+    workspace: Path,
+    meta: dict | None = None,
+    *,
+    count: int = 5,
+) -> list[int]:
+    """Automatically select `count` (default 5) critical timeline frames for pre-preview QA snapshots."""
+    cdir = Path(creative_dir)
+    ws = Path(workspace)
+    m = meta if isinstance(meta, dict) else _meta(ws)
+    fps = float(m.get("fps") or 30.0)
+    base_total = max(1, int(m.get("durationInFrames") or 1))
+
+    pb_doc = _load_json_dict(cdir / "production_brief.json")
+    rec_frames = pb_doc.get("recommended_duration_frames") if isinstance(pb_doc, dict) else None
+    total = max(base_total, int(rec_frames)) if isinstance(rec_frames, int) and not isinstance(rec_frames, bool) else base_total
+    last_f = max(0, total - 1)
+    want = max(1, min(int(count), total))
+
+    def _clamp(f: int) -> int:
+        return max(0, min(int(f), last_f))
+
+    candidates: list[int] = []
+    # 1. Beat midpoints from production_brief.json (if present)
+    if isinstance(pb_doc, dict) and isinstance(pb_doc.get("beats"), list):
+        for beat in pb_doc["beats"]:
+            if not isinstance(beat, dict):
+                continue
+            timing = beat.get("timing")
+            if isinstance(timing, dict):
+                sf, ef = timing.get("start_frame"), timing.get("end_frame")
+                if isinstance(sf, int) and isinstance(ef, int) and not isinstance(sf, bool) and not isinstance(ef, bool):
+                    candidates.append(_clamp((sf + ef) // 2))
+                elif isinstance(timing.get("start_s"), (int, float)) and isinstance(timing.get("end_s"), (int, float)):
+                    mid_s = (float(timing["start_s"]) + float(timing["end_s"])) / 2.0
+                    candidates.append(_clamp(round(mid_s * fps)))
+
+    # 2. Moment midpoints from moments.json (if present)
+    moments_data = moments_mod.load(cdir)
+    if isinstance(moments_data, dict) and isinstance(moments_data.get("moments"), list):
+        for item in moments_data["moments"]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                mid_s = (float(item["start"]) + float(item["end"])) / 2.0
+            except (KeyError, TypeError, ValueError):
+                continue
+            candidates.append(_clamp(round(mid_s * fps)))
+
+    unique_cands = sorted(set(candidates))
+    selected: list[int] = []
+    if len(unique_cands) >= want:
+        if want == 1:
+            selected = [unique_cands[len(unique_cands) // 2]]
+        else:
+            for i in range(want):
+                idx = round(i * (len(unique_cands) - 1) / (want - 1))
+                f = unique_cands[idx]
+                if f not in selected:
+                    selected.append(f)
+    else:
+        selected = list(unique_cands)
+
+    # Fill remaining slots from canonical anchor ratios (hook, early-mid, center, late-mid, outro)
+    anchors = (0.08, 0.28, 0.50, 0.72, 0.92)
+    for ratio in anchors:
+        if len(selected) >= want:
+            break
+        cand = _clamp(round(last_f * ratio))
+        if cand not in selected:
+            selected.append(cand)
+
+    # Last-resort fill for tiny compositions
+    cur = 0
+    while len(selected) < want and cur <= last_f:
+        if cur not in selected:
+            selected.append(cur)
+        cur += 1
+
+    return sorted(selected[:want])
+
+
+def render_stills(
+    workspace: Path,
+    creative_dir: Path | None = None,
+    *,
+    frames: list[int] | None = None,
+    out_dir: Path | None = None,
+    composition: str = "Main",
+    scale: float = 0.5,
+    timeout: float = 600,
+    temp: temp_mod.TempRoot | None = None,
+) -> SnapshotResult:
+    """Bundle the Remotion workspace ONCE in a temp dir, render critical frames via `remotion still`,
+    and assemble a QA contact sheet under `edit/creative/qa/snapshots/`."""
+    ws = Path(workspace)
+    cdir = Path(creative_dir) if creative_dir is not None else ws.parent
+    rt = runtime_mod.require_ready(ws)
+    meta = _meta(ws)
+    fps = float(meta.get("fps") or 30.0)
+    base_total = max(1, int(meta.get("durationInFrames") or 1))
+    pb_doc = _load_json_dict(cdir / "production_brief.json")
+    rec_frames = pb_doc.get("recommended_duration_frames") if isinstance(pb_doc, dict) else None
+    total = max(base_total, int(rec_frames)) if isinstance(rec_frames, int) and not isinstance(rec_frames, bool) else base_total
+    last_f = max(0, total - 1)
+
+    if frames is not None:
+        cleaned: list[int] = []
+        for raw_f in frames:
+            val = max(0, min(int(raw_f), last_f))
+            if val not in cleaned:
+                cleaned.append(val)
+        if not cleaned:
+            raise ValueError("frames must contain at least one frame index")
+        selected = cleaned
+    else:
+        selected = select_critical_frames(cdir, ws, meta, count=5)
+
+    snap_dir = Path(out_dir) if out_dir is not None else (cdir / "qa" / "snapshots")
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    eff_temp = temp if temp is not None else _project_temp(ws)
+    proc_env = temp_mod.subprocess_env(eff_temp)
+
+    bundle_parent = eff_temp.path if eff_temp.path.is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="remotion-bundle-", dir=str(bundle_parent) if bundle_parent else None) as tmp_bundle:
+        bundle_dir = Path(tmp_bundle) / "bundle"
+        bundle_cmd = [
+            str(rt.remotion_cli),
+            "bundle",
+            "src/index.ts",
+            "--out-dir",
+            str(bundle_dir),
+            "--log",
+            "error",
+        ]
+        bproc = subprocess.run(
+            bundle_cmd,
+            cwd=str(ws),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=proc_env,
+        )
+        if bproc.returncode != 0 or not bundle_dir.is_dir():
+            raise StudioUnavailable(
+                f"Remotion bundle failed:\n{(bproc.stderr or bproc.stdout)[-1800:]}"
+            )
+
+        rendered: list[tuple[int, float, Path]] = []
+        sheet_inputs: list[tuple[float, Path]] = []
+        for frame_idx in selected:
+            still_path = snap_dir / f"still-f{frame_idx:05d}.png"
+            still_cmd = [
+                str(rt.remotion_cli),
+                "still",
+                str(bundle_dir),
+                composition,
+                str(still_path.resolve()),
+                "--frame",
+                str(frame_idx),
+                "--browser-executable",
+                str(rt.browser),
+                "--log",
+                "error",
+            ]
+            if scale != 1.0:
+                still_cmd += ["--scale", str(scale)]
+            sproc = subprocess.run(
+                still_cmd,
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=proc_env,
+            )
+            if sproc.returncode != 0 or not still_path.is_file():
+                raise StudioUnavailable(
+                    f"Remotion still failed at frame {frame_idx}:\n{(sproc.stderr or sproc.stdout)[-1800:]}"
+                )
+            t_sec = round(frame_idx / fps, 3)
+            rendered.append((frame_idx, t_sec, still_path))
+            sheet_inputs.append((t_sec, still_path))
+
+    sheet_path = frames_mod.contact_sheet(sheet_inputs, snap_dir / "snapshots-sheet.jpg")
+    return SnapshotResult(out_dir=snap_dir, frames=rendered, contact_sheet=sheet_path)
 
 
 # --- matte (generic subject cutout primitive) ----------------------------------------------------------------
@@ -1089,6 +1300,25 @@ def _detect_creative_motion_scenes(cdir: Path, ws: Path, sources: list[Path] | N
     return detected
 
 
+def _load_json_any(path: Path):
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _brief_outro_tail_s(cdir: Path) -> float:
+    doc = _load_json_dict(cdir / "production_brief.json")
+    if not isinstance(doc, dict):
+        return 0.0
+    raw = doc.get("outro_tail_s")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+        return max(0.0, float(raw))
+    return 0.0
+
+
 def _production_brief_findings(
     cdir: Path,
     ws: Path,
@@ -1120,13 +1350,19 @@ def _production_brief_findings(
         doc = pb_mod.load_production_brief(cdir)
         transcript_doc = _load_json_dict(ws / "public" / "transcript.json")
         ref_doc = _load_json_dict(cdir / "reference_analysis.json")
+        captions_raw = _load_json_any(ws / "public" / "captions.json")
+        if captions_raw is None:
+            captions_raw = _load_json_any(cdir / "caption_blocks.json")
         extra_text = _extra_allowed_text(cdir)
+        outro_tail = _brief_outro_tail_s(cdir)
         issues = pb_mod.validate_production_brief(
             doc,
             meta=meta,
             transcript=transcript_doc,
             reference_analysis=ref_doc,
+            captions=captions_raw,
             allowed_extra_text=extra_text,
+            outro_tail_s=outro_tail if outro_tail > 0.0 else None,
             require_complete=False,
         )
         for issue in issues:
@@ -1305,6 +1541,23 @@ def _execution_contract_findings(cdir: Path, ws: Path, sources: list[Path]) -> l
                 "forbidden-remotion-cli",
                 f"{rel}: raw 'npx remotion' bypasses repo gates; use 'videoedit studio render|review' instead.",
             ))
+        for m in _LTR_SPAN_BDI_RE.finditer(text):
+            attrs = m.group("attrs")
+            if not _DIR_LTR_RE.search(attrs):
+                continue
+            if _NOWRAP_RE.search(attrs):
+                continue
+            body_plain = re.sub(r"<[^>]+>", " ", m.group("body")).strip()
+            mw = _MULTIWORD_LATIN_INNER_RE.search(body_plain)
+            if mw is not None:
+                tag = m.group("tag")
+                phrase = " ".join(mw.group(0).split())
+                findings.append(Finding(
+                    "warning",
+                    "bidi-ltr-missing-nowrap",
+                    f"{rel}: <{tag} dir=\"ltr\"> with multi-word Latin '{phrase}' is missing "
+                    'whiteSpace: "nowrap" (white-space: nowrap); add it to prevent BiDi line-break scrambling.',
+                ))
 
     return findings
 
@@ -1368,6 +1621,7 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
     out += _execution_contract_findings(cdir, ws, sources)
 
     data = moments_mod.load(cdir)
+    outro_tail = _brief_outro_tail_s(cdir)
     seen: set[str] = set()
     for m in data["moments"]:
         mid = str(m.get("id", "?"))
@@ -1379,11 +1633,14 @@ def lint(creative_dir: Path, *, clean_sha: str | None = None) -> list[Finding]:
         except (KeyError, TypeError, ValueError):
             out.append(Finding("error", "moment-timing", f"moment '{mid}' needs numeric start and end"))
             continue
-        if not (0 <= s < e <= duration + 0.05):
-            out.append(Finding(
-                "error", "moment-timing",
-                f"moment '{mid}' {s}s..{e}s is outside the clean video (0..{duration}s) or empty",
-            ))
+        if not (0 <= s < e <= duration + outro_tail + 0.05):
+            out.append(
+                Finding(
+                    "error",
+                    "moment-timing",
+                    f"moment '{mid}' {s}s..{e}s is outside the clean video (0..{duration + outro_tail:g}s) or empty",
+                )
+            )
     return out
 
 
@@ -1430,6 +1687,7 @@ __all__ = [
     "BehindSubjectTextLayout",
     "Finding",
     "MatteResult",
+    "SnapshotResult",
     "apply_behind_subject_kashida",
     "behind_subject_typography_layout",
     "compile_production_brief",
@@ -1442,8 +1700,10 @@ __all__ = [
     "prepare_reference_analysis",
     "render",
     "render_production_brief_markdown",
+    "render_stills",
     "save_production_brief",
     "save_reference_analysis",
+    "select_critical_frames",
     "stage_audio_assets",
     "stage_fonts",
     "validate_production_brief",
