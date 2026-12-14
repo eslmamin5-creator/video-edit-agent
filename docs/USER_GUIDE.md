@@ -29,7 +29,7 @@ and confirm as soon as the studio is ready to use.
 
 | 🔴 Before — Traditional Editing Friction | 🟢 After — Shoot · Send · Receive in V1.0 |
 |---|---|
-| `[Visual Proof Slot — Timeline Clutter & App Hopping]` Juggling timeline software, separate captioning apps, font packs, and cloud subscriptions before publishing a single short video. | `[Visual Proof Slot — One Folder + Plain-Language Chat]` Drop your raw video into a folder on Windows, Mac, or Linux and type: **"Clean up this take and build a dynamic branded edit."** |
+| ![Before — Raw Camera Take](assets/d12/shot_01_before.jpg) Juggling timeline software, separate captioning apps, font packs, and cloud subscriptions before publishing a single short video. | ![After — Studio-Directed V1.0 Output](assets/d12/shot_02_after.jpg) Drop your raw video into a folder on Windows, Mac, or Linux and type: **"Clean up this take and build a dynamic branded edit."** |
 
 ---
 
@@ -43,7 +43,7 @@ and confirm as soon as the studio is ready to use.
 
 | 🔴 Before — Raw Take & Generic Auto-Captions | 🟢 After — Word-Synced Captions & Sentence-Number Edits |
 |---|---|
-| `[Before Frame — 01:12 Raw Clip with Dead Air & Rewritten Dialect]` Momentum-killing pauses, repeated false starts, broken bilingual lines, and dialect words silently converted into stiff formal text. | `[After Frame — 00:48 Tight Cut with Verbatim Synced Captions]` Simply say: **"Delete sentence 4, and in sentence 7 update that word"** — both the cut and captions update cleanly while your dialect stays 100% authentic. |
+| ![Before — Raw Camera Take With Uncut Silence](assets/d12/shot_01_before.jpg) Momentum-killing hook pauses, repeated false starts, broken bilingual lines, and dialect words silently converted into stiff formal text. | ![After — Silence Cut -1.78s & Verbatim Dialect Guard](assets/d12/shot_01_after.jpg) Tight pacing (`Silence Cut: -1.78s \| dialect_guard: ON`) with word-synced captions where you can edit words or delete sentences by number while keeping your dialect 100% authentic. |
 
 ---
 
@@ -57,7 +57,7 @@ and confirm as soon as the studio is ready to use.
 
 | 🔴 Before — Flat Raw Talking-Head Frame | 🟢 After — Behind-Subject Depth + Smart Arabic Kashida |
 |---|---|
-| `[Before Frame — Flat Video with Text Pasted Over the Face]` Plain text floating on top of the speaker, crowding facial expressions and feeling like a basic mobile sticker. | `[After Frame — Stretched Arabic Title Passing Behind the Speaker]` Speaker crisp in the foreground while stretched Arabic typography glides cleanly behind their shoulders inside their real room on Windows & Mac. |
+| ![Before — Flat Raw Talking-Head Frame](assets/d12/shot_02_before.jpg) Flat vertical camera frame with zero depth separation, where standard text overlays crowd facial expressions like a basic sticker. | ![After — 3D Speaker Isolation & Stretched Arabic Kashida](assets/d12/shot_02_after.jpg) Speaker crisp in the foreground inside a 3D-tilted frame while stretched Arabic typography (`الــكــشــيــدة`) glides cleanly behind their shoulders on Windows & Mac. |
 
 ---
 
@@ -73,7 +73,7 @@ and confirm as soon as the studio is ready to use.
 
 | 🔴 Before — Unstyled Clip or Cookie-Cutter Template | 🟢 After — Reference-Driven Brand Scenes with 3D Depth |
 |---|---|
-| `[Before Frame — Static Talking-Head Without Visual Storytelling]` Great spoken insight left visually flat on screen, or dressed in a generic preset that clashes with your brand identity. | `[After Frame — Custom 3D-Depth Motion Cards & Brand Styling]` Custom scenes inspired by your reference video's pacing, styled in your brand palette with 3D-depth cards and voice-first sound design. |
+| ![Before — Open-Palm Gesture Without Visual Layer](assets/d12/shot_03_before.jpg) Great spoken insight and hand cues left visually flat on screen, or dressed in a generic preset that clashes with your brand identity. | ![After — Palm-Anchored Emblem & 3D Brand Cards](assets/d12/shot_03_after.jpg) Glowing brand emblem anchored above the right palm decomposing into three 3D-depth brand cards (`01 Reference Analysis`, `02 Production Brief`, `03 Remotion Render`) above the left palm. |
 
 ---
 
@@ -94,7 +94,9 @@ and confirm as soon as the studio is ready to use.
 
 | 🔴 Before — Blind Render Guesswork | 🟢 After — Live Browser Preview & Plain-Language Direction |
 |---|---|
-| `[Before Frame — Waiting on Full Renders to Spot Small Fixes]` Re-exporting the entire video repeatedly just to nudge a title position, timing beat, or single word at one timestamp. | `[After Frame — Interactive Remotion Studio Preview on Localhost]` Scrub live in your browser, request a tweak at any second in plain English or Arabic, and export only after your final approval. |
+| ![Before — Frame Prior to Instant Studio Tweak](assets/d12/shot_04_before.jpg) Re-exporting the entire video repeatedly just to nudge a card size, color accent, or single word at one timestamp. | ![After — Plain-Language Prompt Scaling Card to Gold x1.2](assets/d12/shot_04_after.jpg) One plain-language direction (*"كبّر البطاقة وخليها دهبي"*) updates the card live (`scale x1.2 · gold`, `#F59E0B`) on cue before final export. |
+
+![Live Interactive Preview in Remotion Studio](assets/d12/shot_05_remotion_studio.png)
 
 ---
 

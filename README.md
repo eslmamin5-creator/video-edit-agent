@@ -12,13 +12,20 @@ Talk to it in everyday **Arabic or English**. Drop a raw recording into a folder
 
 ---
 
-<!-- HERO VISUAL PROOF SLOT: Drop your flagship Before / After comparison GIF or MP4 preview banner right below -->
-
 ## Visual Proof — Before vs. After (`V1.0`)
 
 | 🔴 Before — Raw Camera Take | 🟢 After — Studio-Directed `V1.0` Output |
 |---|---|
-| **`[Before / After Comparison GIF — Raw Take Slot]`**<br/>Unedited 01:12 talking-head clip with dead air, stumbles, flat framing, and auto-captions that break Arabic letters or turn natural dialect into stiff formal text. | **`[Before / After Comparison GIF — Studio V1.0 Slot]`**<br/>Tight 00:48 cut with word-synced verbatim dialect captions, Smart-Kashida Arabic titles passing **behind the speaker**, reference-led **3D-depth cards**, balanced sound design, and live browser sign-off. |
+| ![Before — Raw Camera Take Before Pause Cleanup](docs/assets/d12/shot_01_before.jpg)<br/>**1. Raw Camera Take:** Unedited talking-head clip with dead air, stumbles, and zero caption styling. | ![After — Silence Cut & Dialect Guard ON](docs/assets/d12/shot_01_after.jpg)<br/>**1. Smart Pause Cut + Dialect Guard (`-1.78s`):** Automatic silence cleanup and word-synced Arabic captions keeping exact spoken dialect (`dialect_guard: ON`). |
+| ![Before — Flat Talking-Head Frame](docs/assets/d12/shot_02_before.jpg)<br/>**2. Flat Framing:** Standard vertical talking-head shot with no depth separation between speaker and room. | ![After — Behind-Subject Smart Arabic Kashida](docs/assets/d12/shot_02_after.jpg)<br/>**2. Behind-Subject + Smart Kashida:** Local speaker isolation with 3D card tilt and stretched Arabic typography (`الــكــشــيــدة`) gliding behind the speaker on Windows & Mac. |
+| ![Before — Open-Palm Gesture Without Visuals](docs/assets/d12/shot_03_before.jpg)<br/>**3. Plain Gesture:** Strong spoken explanation and hand cues left visually empty on screen. | ![After — Palm-Anchored Emblem & 3D Brand Cards](docs/assets/d12/shot_03_after.jpg)<br/>**3. Reference-Led 3D Brand Cards:** Glowing emblem anchored above the right palm decomposing into three 3D-depth brand cards above the left palm. |
+| ![Before — Frame Prior to Live Studio Tweak](docs/assets/d12/shot_04_before.jpg)<br/>**4. Before Live Tweak:** Traditional workflows force a full re-render just to resize or recolor one card. | ![After — Instant Plain-Language Gold Card Tweak](docs/assets/d12/shot_04_after.jpg)<br/>**4. Plain-Language Direction:** One chat prompt (*"كبّر البطاقة وخليها دهبي"*) scales and restyles the card (`scale x1.2 · gold`, `#F59E0B`) on the exact beat. |
+
+### Live Interactive Browser Preview (`Remotion Studio`)
+
+![Live Interactive Preview in Remotion Studio](docs/assets/d12/shot_05_remotion_studio.png)
+
+*Scrub frame-by-frame on `localhost` inside **Remotion Studio**, inspect audio/video tracks, request instant plain-language tweaks, and export `edit/final.mp4` only after your explicit approval.*
 
 ---
 

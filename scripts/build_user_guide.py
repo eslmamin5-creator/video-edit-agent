@@ -150,11 +150,21 @@ class Quote(Block):
         self.text = text
 
 
-_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
+class ImageBlock(Block):
+    def __init__(self, alt: str, src: str):
+        self.alt = alt
+        self.src = src
+
+
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+_STANDALONE_IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)$")
+_LEADING_IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)\s*(?:<br\s*/?>)?\s*(.*)$", re.DOTALL)
+_LINK_RE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)]*)\)")
 _INLINE_SPAN_RE = re.compile(r"\*\*(.+?)\*\*|`([^`]+)`|\*([^*]+?)\*")
 _ORDERED_ITEM_RE = re.compile(r"^(\d+)\.\s+(.+)$")
 _HR_RE = re.compile(r"^-{3,}$|^\*{3,}$|^_{3,}$")
 _PROOF_SLOT_RE = re.compile(r"^`?\[([^\]]+)\]`?\s*(.*)$", re.DOTALL)
+_HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
 def _escape_xml(text: str) -> str:
@@ -192,6 +202,8 @@ def _render_inline(
             return shaped
         return f"<font face='{arabic_font}'>{shaped}</font>"
 
+    text = _IMAGE_RE.sub(lambda m: f"[{m.group(1)}]" if m.group(1) else "", text)
+    text = _HTML_BR_RE.sub(" ", text)
     text = _LINK_RE.sub(r"\1", text)
 
     def render_runs(segment: str, *, in_bold: bool = False, in_italic: bool = False) -> str:
@@ -231,6 +243,7 @@ def _render_inline(
 def _is_block_starter(stripped: str) -> bool:
     return (
         _HR_RE.match(stripped) is not None
+        or _STANDALONE_IMAGE_RE.match(stripped) is not None
         or stripped.startswith(("#", ">", "|", "```", "- ", "* "))
         or _ORDERED_ITEM_RE.match(stripped) is not None
     )
@@ -250,6 +263,12 @@ def parse_markdown(md_text: str) -> list[Block]:
 
         if _HR_RE.match(stripped):
             blocks.append(Divider())
+            i += 1
+            continue
+
+        img_match = _STANDALONE_IMAGE_RE.match(stripped)
+        if img_match is not None:
+            blocks.append(ImageBlock(img_match.group(1).strip(), img_match.group(2).strip()))
             i += 1
             continue
 
@@ -378,24 +397,59 @@ def _find_headless_browser() -> Path | None:
     return None
 
 
-def _render_html_inline(text: str) -> str:
-    """Convert inline Markdown spans (links, bold, italic, inline code) into safe HTML5."""
+def _resolve_asset_path(raw_src: str, base_dir: Path) -> Path | None:
+    src = raw_src.strip()
+    if not src or src.startswith(("http://", "https://", "data:")):
+        return None
+    candidate = (base_dir / src).resolve()
+    if candidate.is_file():
+        return candidate
+    repo_candidate = (REPO_ROOT / src).resolve()
+    if repo_candidate.is_file():
+        return repo_candidate
+    return None
+
+
+def _render_html_inline(text: str, *, base_dir: Path = DOCS_DIR) -> str:
+    """Convert inline Markdown spans (images, links, bold, italic, inline code) into safe HTML5."""
     tokens: list[tuple[str, str]] = []
+
+    def _stash_image(match: re.Match[str]) -> str:
+        alt = match.group(1).strip()
+        src = match.group(2).strip()
+        token = f"\x00IMG{len(tokens)}\x00"
+        resolved = _resolve_asset_path(src, base_dir)
+        if resolved is not None:
+            uri = html.escape(resolved.as_uri(), quote=True)
+            rendered = f'<img src="{uri}" alt="{html.escape(alt, quote=True)}" class="inline-img" />'
+        else:
+            rendered = f'<span class="frame-caption">{html.escape(alt)}</span>'
+        tokens.append((token, rendered))
+        return token
 
     def _stash_link(match: re.Match[str]) -> str:
         label = match.group(1).strip()
         href = match.group(2).strip()
         token = f"\x00LINK{len(tokens)}\x00"
+        inner_label = _render_html_spans(label)
         if href.startswith(("http://", "https://", "mailto:")):
             safe_href = html.escape(href, quote=True)
-            rendered = f'<a href="{safe_href}" class="md-link">{_render_html_spans(label)}</a>'
+            rendered = f'<a href="{safe_href}" class="md-link" dir="auto"><bdi>{inner_label}</bdi></a>'
         else:
-            rendered = f'<span class="md-link">{_render_html_spans(label)}</span>'
+            rendered = f'<span class="md-link" dir="auto"><bdi>{inner_label}</bdi></span>'
         tokens.append((token, rendered))
         return token
 
-    staged = _LINK_RE.sub(_stash_link, text)
+    cleaned = _HTML_BR_RE.sub("\x00BR\x00", text)
+    staged = _IMAGE_RE.sub(_stash_image, cleaned)
+    staged = _LINK_RE.sub(_stash_link, staged)
     rendered_text = _render_html_spans(staged)
+    rendered_text = re.sub(
+        r"(\x00LINK\d+\x00)\s*[·•]\s*(?=\x00LINK\d+\x00)",
+        r'\1<span class="link-sep" aria-hidden="true">·</span>',
+        rendered_text,
+    )
+    rendered_text = rendered_text.replace("\x00BR\x00", "<br/>")
     for token, replacement in tokens:
         rendered_text = rendered_text.replace(token, replacement)
     return rendered_text
@@ -424,35 +478,91 @@ def _render_html_spans(segment: str, *, in_bold: bool = False, in_italic: bool =
     return "".join(out)
 
 
-def _split_proof_cell(cell_text: str) -> tuple[str | None, str]:
-    match = _PROOF_SLOT_RE.match(cell_text.strip())
+def _parse_proof_cell(
+    cell_text: str, base_dir: Path
+) -> tuple[tuple[str, str] | None, str | None, str]:
+    """Return ((img_uri, img_alt) | None, slot_placeholder | None, description)."""
+    stripped = cell_text.strip()
+    img_match = _LEADING_IMAGE_RE.match(stripped)
+    if img_match is not None:
+        alt = img_match.group(1).strip()
+        raw_src = img_match.group(2).strip()
+        remainder = img_match.group(3).strip()
+        resolved = _resolve_asset_path(raw_src, base_dir)
+        if resolved is not None:
+            return (resolved.as_uri(), alt), None, remainder
+        return None, alt or raw_src, remainder
+
+    match = _PROOF_SLOT_RE.match(stripped)
     if not match:
-        return None, cell_text.strip()
+        return None, None, stripped
     slot_title = match.group(1).strip()
     remainder = match.group(2).strip()
-    return slot_title, remainder
+    return None, slot_title, remainder
 
 
-def _clean_proof_heading(raw_header: str) -> str:
+def _clean_proof_heading(raw_header: str, *, base_dir: Path = DOCS_DIR) -> str:
     cleaned = raw_header.replace("🔴", "").replace("🟢", "").strip()
-    return _render_html_inline(cleaned)
+    cleaned = re.sub(
+        r"^(?:قبل\s*\(Before\)|بعد\s*\(After\)|Before|After)\s*[—–-]\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    return _render_html_inline(cleaned, base_dir=base_dir)
 
 
-def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
-    lang = "ar" if rtl else "en"
-    direction = "rtl" if rtl else "ltr"
+def _arabic_font_faces_css() -> str:
+    rules: list[str] = []
+    dubai_weights = [
+        (Path("C:/Windows/Fonts/DUBAI-REGULAR.TTF"), 400),
+        (Path("C:/Windows/Fonts/DUBAI-MEDIUM.TTF"), 500),
+        (Path("C:/Windows/Fonts/DUBAI-BOLD.TTF"), 700),
+    ]
+    for font_file, weight in dubai_weights:
+        if font_file.is_file():
+            rules.append(
+                f"""
+        @font-face {{
+            font-family: 'DubaiLocal';
+            src: url('{font_file.resolve().as_uri()}') format('truetype');
+            font-weight: {weight};
+            font-style: normal;
+        }}"""
+            )
+    if Path("C:/Windows/Fonts/DUBAI-BOLD.TTF").is_file():
+        bold_uri = Path("C:/Windows/Fonts/DUBAI-BOLD.TTF").resolve().as_uri()
+        rules.append(
+            f"""
+        @font-face {{
+            font-family: 'DubaiLocal';
+            src: url('{bold_uri}') format('truetype');
+            font-weight: 800;
+            font-style: normal;
+        }}"""
+        )
+
     cached_font = FONT_CACHE_DIR / ARABIC_FONT_NAME
-    font_face_css = ""
     if cached_font.is_file():
         font_uri = cached_font.resolve().as_uri()
-        font_face_css = f"""
+        rules.append(
+            f"""
         @font-face {{
             font-family: 'NotoNaskhCached';
             src: url('{font_uri}') format('truetype');
             font-weight: 100 900;
             font-style: normal;
-        }}
-        """
+        }}"""
+        )
+    return "\n".join(rules)
+
+
+def build_guide_html(
+    blocks: list[Block], *, rtl: bool, title: str, base_dir: Path = DOCS_DIR
+) -> str:
+    lang = "ar" if rtl else "en"
+    direction = "rtl" if rtl else "ltr"
+    font_face_css = _arabic_font_faces_css()
 
     badge_text = (
         "الإصدار V1.0 · استوديو المونتاج والإخراج الإبداعي المحلي داخل CLAUDE CODE"
@@ -460,12 +570,37 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         else "RELEASE V1.0 · LOCAL AI VIDEO EDITOR & CREATIVE DIRECTOR INSIDE CLAUDE CODE"
     )
     proof_ribbon = (
-        "بطاقة إثبات بصري · مقارنة قبل / بعد"
+        "دليل إثبات بصري · مقارنة قبل / بعد"
         if rtl
-        else "VISUAL PROOF SLOT · BEFORE / AFTER COMPARISON"
+        else "VISUAL PROOF · BEFORE / AFTER COMPARISON"
     )
-    before_pill = "قبل · BEFORE" if rtl else "BEFORE"
-    after_pill = "بعد · AFTER" if rtl else "AFTER"
+    studio_ribbon = (
+        "معاينة المتصفح التفاعلية الحية · REMOTION STUDIO"
+        if rtl
+        else "LIVE INTERACTIVE BROWSER PREVIEW · REMOTION STUDIO"
+    )
+    before_pill_html = (
+        '<span class="proof-pill pill-before" dir="rtl">'
+        '<span class="pill-ar" lang="ar" dir="rtl">قبل</span>'
+        '<span class="pill-sep" aria-hidden="true">·</span>'
+        '<span class="pill-en" lang="en" dir="ltr">BEFORE</span>'
+        "</span>"
+        if rtl
+        else '<span class="proof-pill pill-before" dir="ltr">'
+        '<span class="pill-en" lang="en" dir="ltr">BEFORE</span>'
+        "</span>"
+    )
+    after_pill_html = (
+        '<span class="proof-pill pill-after" dir="rtl">'
+        '<span class="pill-ar" lang="ar" dir="rtl">بعد</span>'
+        '<span class="pill-sep" aria-hidden="true">·</span>'
+        '<span class="pill-en" lang="en" dir="ltr">AFTER</span>'
+        "</span>"
+        if rtl
+        else '<span class="proof-pill pill-after" dir="ltr">'
+        '<span class="pill-en" lang="en" dir="ltr">AFTER</span>'
+        "</span>"
+    )
     footer_left = (
         f"VIDEO EDIT AGENT V1.0 — {title}"
         if not rtl
@@ -494,7 +629,9 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                     and not blocks[idx + 1].text.startswith("**")
                 ):
                     raw_sub = blocks[idx + 1].text.strip("*").strip()
-                    subtitle_html = f'<p class="hero-subtitle">{_render_html_inline(raw_sub)}</p>'
+                    subtitle_html = (
+                        f'<p class="hero-subtitle">{_render_html_inline(raw_sub, base_dir=base_dir)}</p>'
+                    )
                     idx += 1
                 body_parts.append(
                     f"""
@@ -503,7 +640,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                             <span class="hero-badge">{html.escape(badge_text)}</span>
                             <span class="hero-author">{html.escape(AUTHOR_SIGNATURE)}</span>
                         </div>
-                        <h1 class="hero-title">{_render_html_inline(block.text)}</h1>
+                        <h1 class="hero-title">{_render_html_inline(block.text, base_dir=base_dir)}</h1>
                         {subtitle_html}
                     </section>
                     """
@@ -512,7 +649,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                 body_parts.append(
                     f"""
                     <div class="h2-wrap">
-                        <h2 class="section-h2">{_render_html_inline(block.text)}</h2>
+                        <h2 class="section-h2">{_render_html_inline(block.text, base_dir=base_dir)}</h2>
                     </div>
                     """
                 )
@@ -521,7 +658,34 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                     "دليل بصري" in block.text or "Visual Proof" in block.text
                 ) else "section-h3"
                 body_parts.append(
-                    f'<h3 class="{h_cls}">{_render_html_inline(block.text)}</h3>'
+                    f'<h3 class="{h_cls}">{_render_html_inline(block.text, base_dir=base_dir)}</h3>'
+                )
+            idx += 1
+            continue
+
+        if isinstance(block, ImageBlock):
+            resolved_img = _resolve_asset_path(block.src, base_dir)
+            if resolved_img is not None:
+                img_uri = html.escape(resolved_img.as_uri(), quote=True)
+                alt_esc = html.escape(block.alt, quote=True)
+                caption_html = (
+                    f'<p class="studio-showcase-caption">{html.escape(block.alt)}</p>'
+                    if block.alt
+                    else ""
+                )
+                body_parts.append(
+                    f"""
+                    <section class="studio-showcase-card">
+                        <div class="proof-card-bar">
+                            <span class="proof-ribbon">{html.escape(studio_ribbon)}</span>
+                            <span class="proof-brand">V1.0 STUDIO</span>
+                        </div>
+                        <div class="studio-showcase-body">
+                            <img src="{img_uri}" alt="{alt_esc}" class="studio-showcase-img" />
+                            {caption_html}
+                        </div>
+                    </section>
+                    """
                 )
             idx += 1
             continue
@@ -533,7 +697,9 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                 and not block.text.startswith("**")
             )
             p_cls = "lead-muted" if is_italic_lead else "body-p"
-            body_parts.append(f'<p class="{p_cls}">{_render_html_inline(block.text)}</p>')
+            body_parts.append(
+                f'<p class="{p_cls}">{_render_html_inline(block.text, base_dir=base_dir)}</p>'
+            )
             idx += 1
             continue
 
@@ -544,7 +710,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
             )
             q_cls = "quote-card teaser-card" if is_teaser else "quote-card"
             body_parts.append(
-                f'<blockquote class="{q_cls}">{_render_html_inline(block.text)}</blockquote>'
+                f'<blockquote class="{q_cls}">{_render_html_inline(block.text, base_dir=base_dir)}</blockquote>'
             )
             idx += 1
             continue
@@ -563,7 +729,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                 for item_idx, item in enumerate(block.items):
                     tone = tone_classes[min(item_idx, 2)]
                     cards_html.append(
-                        f'<div class="pitch-row {tone}">{_render_html_inline(item)}</div>'
+                        f'<div class="pitch-row {tone}">{_render_html_inline(item, base_dir=base_dir)}</div>'
                     )
                 body_parts.append(f'<div class="pitch-stack">{"".join(cards_html)}</div>')
             elif block.ordered:
@@ -574,15 +740,22 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                     )
                     li_html.append(
                         f'<li><span class="step-num">{html.escape(num)}</span>'
-                        f'<div class="li-body">{_render_html_inline(item)}</div></li>'
+                        f'<div class="li-body">{_render_html_inline(item, base_dir=base_dir)}</div></li>'
                     )
                 body_parts.append(f'<ol class="styled-ol">{"".join(li_html)}</ol>')
             else:
-                li_html = [
-                    f'<li><span class="bullet-dot"></span>'
-                    f'<div class="li-body">{_render_html_inline(item)}</div></li>'
-                    for item in block.items
-                ]
+                li_html = []
+                for item in block.items:
+                    rendered_item = _render_html_inline(item, base_dir=base_dir)
+                    body_cls = (
+                        "li-body link-bar-row"
+                        if 'class="link-sep"' in rendered_item
+                        else "li-body"
+                    )
+                    li_html.append(
+                        f'<li><span class="bullet-dot"></span>'
+                        f'<div class="{body_cls}">{rendered_item}</div></li>'
+                    )
                 body_parts.append(f'<ul class="styled-ul">{"".join(li_html)}</ul>')
             idx += 1
             continue
@@ -612,24 +785,42 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         if isinstance(block, Table):
             if _is_before_after_table(block):
                 row = (block.rows[0] + ["", ""])[:2]
-                b_slot, b_desc = _split_proof_cell(row[0])
-                a_slot, a_desc = _split_proof_cell(row[1])
-                b_slot_html = (
-                    f'<div class="proof-frame proof-frame-before">'
-                    f'<span class="frame-icon">▣</span>'
-                    f'<span class="frame-caption">{html.escape(b_slot)}</span>'
-                    f"</div>"
-                    if b_slot
-                    else ""
-                )
-                a_slot_html = (
-                    f'<div class="proof-frame proof-frame-after">'
-                    f'<span class="frame-icon">✦</span>'
-                    f'<span class="frame-caption">{html.escape(a_slot)}</span>'
-                    f"</div>"
-                    if a_slot
-                    else ""
-                )
+                b_img, b_slot, b_desc = _parse_proof_cell(row[0], base_dir)
+                a_img, a_slot, a_desc = _parse_proof_cell(row[1], base_dir)
+                if b_img is not None:
+                    b_media_html = (
+                        f'<div class="proof-media proof-media-before">'
+                        f'<img src="{html.escape(b_img[0], quote=True)}" '
+                        f'alt="{html.escape(b_img[1], quote=True)}" class="proof-img" />'
+                        f"</div>"
+                    )
+                elif b_slot:
+                    b_media_html = (
+                        f'<div class="proof-frame proof-frame-before">'
+                        f'<span class="frame-icon">▣</span>'
+                        f'<span class="frame-caption">{html.escape(b_slot)}</span>'
+                        f"</div>"
+                    )
+                else:
+                    b_media_html = ""
+
+                if a_img is not None:
+                    a_media_html = (
+                        f'<div class="proof-media proof-media-after">'
+                        f'<img src="{html.escape(a_img[0], quote=True)}" '
+                        f'alt="{html.escape(a_img[1], quote=True)}" class="proof-img" />'
+                        f"</div>"
+                    )
+                elif a_slot:
+                    a_media_html = (
+                        f'<div class="proof-frame proof-frame-after">'
+                        f'<span class="frame-icon">✦</span>'
+                        f'<span class="frame-caption">{html.escape(a_slot)}</span>'
+                        f"</div>"
+                    )
+                else:
+                    a_media_html = ""
+
                 body_parts.append(
                     f"""
                     <section class="proof-card">
@@ -640,19 +831,19 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
                         <div class="proof-grid">
                             <div class="proof-col proof-before">
                                 <div class="proof-col-head">
-                                    <span class="proof-pill pill-before">{html.escape(before_pill)}</span>
-                                    <span class="proof-col-title">{_clean_proof_heading(block.header[0])}</span>
+                                    {before_pill_html}
+                                    <span class="proof-col-title">{_clean_proof_heading(block.header[0], base_dir=base_dir)}</span>
                                 </div>
-                                {b_slot_html}
-                                <p class="proof-desc">{_render_html_inline(b_desc)}</p>
+                                {b_media_html}
+                                <p class="proof-desc">{_render_html_inline(b_desc, base_dir=base_dir)}</p>
                             </div>
                             <div class="proof-col proof-after">
                                 <div class="proof-col-head">
-                                    <span class="proof-pill pill-after">{html.escape(after_pill)}</span>
-                                    <span class="proof-col-title">{_clean_proof_heading(block.header[1])}</span>
+                                    {after_pill_html}
+                                    <span class="proof-col-title">{_clean_proof_heading(block.header[1], base_dir=base_dir)}</span>
                                 </div>
-                                {a_slot_html}
-                                <p class="proof-desc">{_render_html_inline(a_desc)}</p>
+                                {a_media_html}
+                                <p class="proof-desc">{_render_html_inline(a_desc, base_dir=base_dir)}</p>
                             </div>
                         </div>
                     </section>
@@ -661,13 +852,15 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
             else:
                 col_count = len(block.header)
                 th_html = "".join(
-                    f"<th>{_render_html_inline(col)}</th>" for col in block.header
+                    f"<th>{_render_html_inline(col, base_dir=base_dir)}</th>"
+                    for col in block.header
                 )
                 tr_list = []
                 for raw_row in block.rows:
                     norm = (raw_row + [""] * col_count)[:col_count]
                     tds = "".join(
-                        f"<td>{_render_html_inline(cell)}</td>" for cell in norm
+                        f"<td>{_render_html_inline(cell, base_dir=base_dir)}</td>"
+                        for cell in norm
                     )
                     tr_list.append(f"<tr>{tds}</tr>")
                 body_parts.append(
@@ -687,6 +880,12 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
 
     border_side = "border-right" if rtl else "border-left"
     align_dir = "right" if rtl else "left"
+    body_font_stack = (
+        "'DubaiLocal', 'Dubai', 'NotoNaskhCached', 'Tahoma', 'Arial', sans-serif"
+        if rtl
+        else "'Segoe UI', 'DubaiLocal', 'NotoNaskhCached', 'Tahoma', 'Arial', system-ui, sans-serif"
+    )
+    heading_letter_spacing = "0" if rtl else "0.35px"
 
     return f"""<!DOCTYPE html>
 <html lang="{lang}" dir="{direction}">
@@ -709,7 +908,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         padding: 0;
         background-color: {HEX_BG_NAVY};
         color: {HEX_TEXT_PRIMARY};
-        font-family: 'Segoe UI', 'NotoNaskhCached', 'Tahoma', 'Arial', system-ui, sans-serif;
+        font-family: {body_font_stack};
         font-size: 10pt;
         line-height: 1.62;
         direction: {direction};
@@ -774,11 +973,11 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
     .hero-badge {{
         font-size: 7.6pt;
         font-weight: 700;
-        letter-spacing: 0.35px;
+        letter-spacing: {heading_letter_spacing};
         color: {HEX_TEAL};
         background: rgba(20, 184, 166, 0.12);
         border: 1px solid rgba(20, 184, 166, 0.35);
-        padding: 2px 9px;
+        padding: 2.5px 11px;
         border-radius: 999px;
     }}
     .hero-author {{
@@ -846,6 +1045,37 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         color: {HEX_TEAL};
         text-decoration: none;
         font-weight: 600;
+        unicode-bidi: isolate;
+        display: inline-flex;
+        align-items: center;
+        background: rgba(20, 184, 166, 0.09);
+        border: 1px solid rgba(20, 184, 166, 0.28);
+        border-radius: 6px;
+        padding: 1px 8px;
+        margin: 1px 2px;
+        line-height: 1.45;
+    }}
+    .link-sep {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: {HEX_AMBER};
+        font-weight: 800;
+        margin: 0 3px;
+        unicode-bidi: isolate;
+    }}
+    .link-bar-row {{
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        row-gap: 6px;
+    }}
+    .link-bar-row .md-link {{
+        margin: 0;
+    }}
+    .link-bar-row .link-sep {{
+        margin: 0 2px;
     }}
     .inline-code {{
         font-family: 'Consolas', 'Courier New', monospace;
@@ -1000,12 +1230,14 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         font-size: 7.6pt;
         font-weight: 800;
         color: {HEX_AMBER};
-        letter-spacing: 0.35px;
+        letter-spacing: {heading_letter_spacing};
     }}
     .proof-brand {{
         font-size: 7.3pt;
         font-weight: 700;
         color: {HEX_TEAL};
+        direction: ltr;
+        unicode-bidi: isolate;
     }}
     .proof-grid {{
         display: grid;
@@ -1018,7 +1250,7 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
         padding: 9px 11px;
         display: flex;
         flex-direction: column;
-        gap: 7px;
+        gap: 8px;
     }}
     .proof-before {{
         background: rgba(15, 23, 42, 0.85);
@@ -1030,31 +1262,115 @@ def build_guide_html(blocks: list[Block], *, rtl: bool, title: str) -> str:
     }}
     .proof-col-head {{
         display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
     }}
     .proof-pill {{
-        font-size: 7.1pt;
-        font-weight: 800;
-        padding: 1.5px 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 2.5px 12px;
         border-radius: 999px;
-        letter-spacing: 0.3px;
+        line-height: 1.45;
+        letter-spacing: 0;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }}
+    .proof-pill .pill-ar {{
+        font-size: 7.8pt;
+        font-weight: 700;
+        letter-spacing: 0 !important;
+        padding: 0 1px;
+    }}
+    .proof-pill .pill-sep {{
+        font-size: 7.4pt;
+        opacity: 0.78;
+    }}
+    .proof-pill .pill-en {{
+        font-size: 7.0pt;
+        font-weight: 800;
+        letter-spacing: 0.4px;
     }}
     .pill-before {{
         background: rgba(245, 158, 11, 0.16);
         color: {HEX_AMBER};
-        border: 1px solid rgba(245, 158, 11, 0.4);
+        border: 1px solid rgba(245, 158, 11, 0.44);
     }}
     .pill-after {{
         background: rgba(20, 184, 166, 0.18);
         color: {HEX_TEAL};
-        border: 1px solid rgba(20, 184, 166, 0.5);
+        border: 1px solid rgba(20, 184, 166, 0.52);
     }}
     .proof-col-title {{
-        font-size: 8.5pt;
+        font-size: 8.7pt;
         font-weight: 700;
         color: {HEX_TEXT_PRIMARY};
+        line-height: 1.4;
+    }}
+    .proof-media {{
+        border-radius: 7px;
+        padding: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #070A12;
+    }}
+    .proof-media-before {{
+        border: 1px solid rgba(245, 158, 11, 0.30);
+    }}
+    .proof-media-after {{
+        border: 1px solid rgba(20, 184, 166, 0.45);
+    }}
+    .proof-img {{
+        display: block;
+        max-width: 100%;
+        max-height: 245px;
+        width: auto;
+        height: auto;
+        border-radius: 5px;
+        object-fit: contain;
+    }}
+    .inline-img {{
+        display: block;
+        max-width: 100%;
+        max-height: 260px;
+        width: auto;
+        height: auto;
+        border-radius: 6px;
+        margin: 4px auto;
+    }}
+    .studio-showcase-card {{
+        background: {HEX_CARD_BG};
+        border: 1px solid rgba(20, 184, 166, 0.45);
+        border-radius: 10px;
+        margin: 9px 0 13px 0;
+        overflow: hidden;
+        break-inside: avoid;
+    }}
+    .studio-showcase-body {{
+        padding: 10px 12px;
+        background: #070A12;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+    }}
+    .studio-showcase-img {{
+        display: block;
+        width: 100%;
+        max-height: 295px;
+        height: auto;
+        object-fit: contain;
+        border-radius: 6px;
+        border: 1px solid {HEX_CARD_BORDER};
+    }}
+    .studio-showcase-caption {{
+        margin: 0;
+        font-size: 8.3pt;
+        color: {HEX_TEXT_MUTED};
+        text-align: center;
     }}
     .proof-frame {{
         border-radius: 6px;
@@ -1158,8 +1474,9 @@ def _render_pdf_via_browser(
     rtl: bool,
     title: str,
     browser_path: Path,
+    base_dir: Path = DOCS_DIR,
 ) -> bool:
-    html_doc = build_guide_html(blocks, rtl=rtl, title=title)
+    html_doc = build_guide_html(blocks, rtl=rtl, title=title, base_dir=base_dir)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="videoedit_pdf_") as tmp_dir:
         tmp_root = Path(tmp_dir)
@@ -1173,6 +1490,7 @@ def _render_pdf_via_browser(
             str(browser_path),
             "--headless",
             "--no-sandbox",
+            "--allow-file-access-from-files",
             "--disable-gpu",
             "--disable-extensions",
             "--no-first-run",
@@ -1241,7 +1559,14 @@ def _register_unicode_fonts(pdfmetrics, ttfont_cls) -> tuple[str, str, str]:
     return base_font, bold_font, mono_font
 
 
-def render_pdf_reportlab(blocks: list[Block], output_path: Path, *, rtl: bool, title: str) -> None:
+def render_pdf_reportlab(
+    blocks: list[Block],
+    output_path: Path,
+    *,
+    rtl: bool,
+    title: str,
+    base_dir: Path = DOCS_DIR,
+) -> None:
     _require("reportlab")
     if rtl:
         _require("arabic_reshaper")
@@ -1483,7 +1808,36 @@ def render_pdf_reportlab(blocks: list[Block], output_path: Path, *, rtl: bool, t
                 )
             )
             story.extend([c_tbl, Spacer(1, 8)])
+        elif isinstance(block, ImageBlock):
+            resolved_img = _resolve_asset_path(block.src, base_dir)
+            if resolved_img is not None:
+                from reportlab.lib.utils import ImageReader
+                from reportlab.platypus import Image as RLImage
+
+                iw, ih = ImageReader(str(resolved_img)).getSize()
+                scale = min(content_width / max(iw, 1), (7.5 * cm) / max(ih, 1), 1.0)
+                story.extend([RLImage(str(resolved_img), width=iw * scale, height=ih * scale), Spacer(1, 7)])
         elif isinstance(block, Table):
+            from reportlab.lib.utils import ImageReader
+            from reportlab.platypus import Image as RLImage
+
+            def _rl_cell(raw_cell: str, max_w: float):
+                lead = _LEADING_IMAGE_RE.match(raw_cell.strip())
+                if lead is not None:
+                    resolved_img = _resolve_asset_path(lead.group(2).strip(), base_dir)
+                    desc_txt = lead.group(3).strip()
+                    flow = []
+                    if resolved_img is not None:
+                        iw, ih = ImageReader(str(resolved_img)).getSize()
+                        scale = min((max_w - 16) / max(iw, 1), (6.5 * cm) / max(ih, 1), 1.0)
+                        flow.append(RLImage(str(resolved_img), width=iw * scale, height=ih * scale))
+                        flow.append(Spacer(1, 4))
+                    if desc_txt:
+                        flow.append(RLParagraph(fmt_inline(desc_txt), body_style))
+                    if flow:
+                        return flow
+                return RLParagraph(fmt_inline(raw_cell), body_style)
+
             col_count = len(block.header)
             col_widths = [content_width / max(col_count, 1)] * col_count
             headers = [block.header[1], block.header[0]] if (rtl and col_count == 2) else block.header
@@ -1492,7 +1846,7 @@ def render_pdf_reportlab(blocks: list[Block], output_path: Path, *, rtl: bool, t
             for raw_row in block.rows:
                 norm = (raw_row + [""] * col_count)[:col_count]
                 cells = [norm[1], norm[0]] if (rtl and col_count == 2) else norm
-                data.append([RLParagraph(fmt_inline(c), body_style) for c in cells])
+                data.append([_rl_cell(c, col_widths[0]) for c in cells])
             tbl = RLTable(data, colWidths=col_widths, repeatRows=1)
             tbl.setStyle(
                 TableStyle(
@@ -1544,14 +1898,15 @@ def render_pdf_reportlab(blocks: list[Block], output_path: Path, *, rtl: bool, t
 def build_guide(md_path: Path, output_path: Path, *, rtl: bool, title: str) -> None:
     if not md_path.exists():
         _fail(f"source Markdown file not found: {md_path}")
+    base_dir = md_path.resolve().parent
     blocks = parse_markdown(md_path.read_text(encoding="utf-8"))
     browser = _find_headless_browser()
     if browser is not None and _render_pdf_via_browser(
-        blocks, output_path, rtl=rtl, title=title, browser_path=browser
+        blocks, output_path, rtl=rtl, title=title, browser_path=browser, base_dir=base_dir
     ):
         print(f"Built {output_path} (HTML/CSS dark theme via {browser.name})")
         return
-    render_pdf_reportlab(blocks, output_path, rtl=rtl, title=title)
+    render_pdf_reportlab(blocks, output_path, rtl=rtl, title=title, base_dir=base_dir)
     print(f"Built {output_path} (ReportLab dark theme fallback)")
 
 
