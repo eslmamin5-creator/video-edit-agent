@@ -39,13 +39,42 @@ and confirm as soon as the studio is ready to use.
 
 ---
 
-## 3. Technical Appendix — Direct CLI Quick Reference
+## 3. Technical Appendix (For Developers & Power Users)
+
+### 3.1 Manual CLI Installation from Source (Alternative to Claude Code Setup)
 
 ```bash
-# Inspect folder & verify local tools
-videoedit open ./my_project
-videoedit check
+git clone https://github.com/eslmamin5-creator/video-edit-agent.git
+cd video-edit-agent
+python -m pip install -e .
+videoedit setup --profile full-local
+videoedit doctor
+```
 
+On Windows PowerShell (no WSL needed): replace line 3 with `py -3.11 -m pip install -e .`.
+
+### 3.2 Optional Cloud Enhancement Keys
+
+Optional environment variables (`GEMINI_API_KEY` and `ELEVENLABS_API_KEY`) are read locally from `.env` or your shell environment only, are never logged or printed by any command, and are never required for the local pipeline.
+
+### 3.3 Concise `videoedit` CLI Reference
+
+| Command | Purpose |
+|---|---|
+| `videoedit open [folder]` / `videoedit status` | Inspect a project folder read-only and display current state and next step |
+| `videoedit check` / `videoedit doctor` | Verify local readiness (`FFmpeg`, `Faster-Whisper`, `Node`, `Remotion`) |
+| `videoedit edit <video> [--scope surgical\|content\|creative]` | Edit filmed footage: clean cuts, synced captions, or full creative direction |
+| `videoedit studio preview <video> --open` | Launch the live interactive browser preview (`Remotion Studio`) |
+| `videoedit review summary\|moments <video>` | View caption and creative moment approval status in chat |
+| `videoedit caption` / `videoedit moment` / `videoedit full-review` | Human review gates for captions, scenes, and validated `edit/final.mp4` export |
+| `videoedit brand init\|validate <name>` | Scaffold or validate a Brand Profile folder under `brands/<name>/` |
+| `videoedit undo <video>` | Step back one edit immediately while keeping the original source file untouched |
+| `videoedit create <script>` *(Experimental)* | Experimental CLI workflow for turning a written script into a draft video |
+| `videoedit assemble <scenes_dir> --rough\|--finish` *(Experimental)* | Experimental CLI workflow for joining multiple pre-shot clips into one video |
+
+### 3.4 Common Direct CLI Examples
+
+```bash
 # Fast clean cut (silences + failed retakes) or instant head trim
 videoedit edit my_video.mp4 --do cut-pauses,retakes
 videoedit edit my_video.mp4 --cut-first 5
@@ -57,14 +86,6 @@ videoedit edit my_video.mp4 --scope content --do cut-pauses,retakes,captions
 videoedit edit my_video.mp4 --scope creative --brand my_brand --refs ./refs --request "Dynamic branded edit matching the reference"
 videoedit studio preview my_video.mp4 --open
 videoedit review summary my_video.mp4
-
-# Undo last step anytime
-videoedit undo my_video.mp4
-
-# Experimental CLI workflows (script-to-video & multi-clip assembly)
-videoedit create my_script.txt --preset reel
-videoedit assemble my_scenes_dir --rough
-videoedit assemble my_scenes_dir --finish
 ```
 
 > *This is Version 1.0 — all-new capabilities are on the way. Follow along for upcoming updates from **Eslam Amin · AI Systems Builder** on [LinkedIn](https://www.linkedin.com/in/eslam-amin-999621344/) and [GitHub](https://github.com/eslmamin5-creator/video-edit-agent).*

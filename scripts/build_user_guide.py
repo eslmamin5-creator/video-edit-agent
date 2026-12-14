@@ -370,6 +370,23 @@ def _is_before_after_table(tbl: Table) -> bool:
     return is_before and is_after
 
 
+_NEW_PAGE_STATION_RE = re.compile(r"^(?:المحطة|Station)\s+[2-5]\b", re.IGNORECASE)
+
+
+def _is_new_page_station_h2(text: str) -> bool:
+    return _NEW_PAGE_STATION_RE.match(text.strip()) is not None
+
+
+def _is_closing_h2(text: str) -> bool:
+    lowered = text.strip().lower()
+    return "ابدأ اليوم" in text or "start today" in lowered
+
+
+def _is_connect_h3(text: str) -> bool:
+    lowered = text.strip().lower()
+    return "تواصل وتابع" in text or "follow & connect" in lowered
+
+
 # --- Modern HTML5/CSS3 Dark PDF Renderer (Primary) --------------------------
 
 
@@ -610,15 +627,37 @@ def build_guide_html(
     body_parts: list[str] = []
     idx = 0
     total = len(blocks)
+    in_closing_section = False
+    in_connect_card = False
+
+    def _close_open_sections(*, close_closing: bool = True) -> None:
+        nonlocal in_closing_section, in_connect_card
+        if in_connect_card:
+            body_parts.append("</div>")
+            in_connect_card = False
+        if close_closing and in_closing_section:
+            body_parts.append("</section>")
+            in_closing_section = False
+
     while idx < total:
         block = blocks[idx]
 
         if isinstance(block, Divider):
+            next_block = blocks[idx + 1] if (idx + 1 < total) else None
+            if (
+                isinstance(next_block, Heading)
+                and next_block.level == 2
+                and (_is_new_page_station_h2(next_block.text) or _is_closing_h2(next_block.text))
+            ):
+                idx += 1
+                continue
             body_parts.append('<hr class="section-divider" />')
             idx += 1
             continue
 
         if isinstance(block, Heading):
+            if block.level <= 2:
+                _close_open_sections(close_closing=True)
             if block.level == 1:
                 subtitle_html = ""
                 if (
@@ -646,20 +685,36 @@ def build_guide_html(
                     """
                 )
             elif block.level == 2:
+                if _is_closing_h2(block.text):
+                    body_parts.append('<section class="closing-section">')
+                    in_closing_section = True
+                    wrap_cls = "h2-wrap closing-h2-wrap"
+                elif _is_new_page_station_h2(block.text):
+                    wrap_cls = "h2-wrap station-page-start"
+                else:
+                    wrap_cls = "h2-wrap"
                 body_parts.append(
                     f"""
-                    <div class="h2-wrap">
+                    <div class="{wrap_cls}">
                         <h2 class="section-h2">{_render_html_inline(block.text, base_dir=base_dir)}</h2>
                     </div>
                     """
                 )
             else:
-                h_cls = "proof-h3" if (
-                    "دليل بصري" in block.text or "Visual Proof" in block.text
-                ) else "section-h3"
-                body_parts.append(
-                    f'<h3 class="{h_cls}">{_render_html_inline(block.text, base_dir=base_dir)}</h3>'
-                )
+                if _is_connect_h3(block.text):
+                    _close_open_sections(close_closing=False)
+                    body_parts.append('<div class="connect-card">')
+                    in_connect_card = True
+                    body_parts.append(
+                        f'<h3 class="section-h3 connect-h3">{_render_html_inline(block.text, base_dir=base_dir)}</h3>'
+                    )
+                else:
+                    h_cls = "proof-h3" if (
+                        "دليل بصري" in block.text or "Visual Proof" in block.text
+                    ) else "section-h3"
+                    body_parts.append(
+                        f'<h3 class="{h_cls}">{_render_html_inline(block.text, base_dir=base_dir)}</h3>'
+                    )
             idx += 1
             continue
 
@@ -878,6 +933,8 @@ def build_guide_html(
 
         idx += 1
 
+    _close_open_sections(close_closing=True)
+
     border_side = "border-right" if rtl else "border-left"
     align_dir = "right" if rtl else "left"
     body_font_stack = (
@@ -1008,7 +1065,43 @@ def build_guide_html(
         margin-bottom: 8px;
         padding-bottom: 5px;
         border-bottom: 1.5px solid rgba(20, 184, 166, 0.45);
+        page-break-after: avoid;
         break-after: avoid;
+    }}
+    .station-page-start {{
+        page-break-before: always;
+        break-before: page;
+        margin-top: 0;
+    }}
+    .closing-section {{
+        page-break-inside: avoid;
+        break-inside: avoid;
+        margin-top: 10px;
+    }}
+    .closing-h2-wrap {{
+        margin-top: 2px;
+    }}
+    .connect-card {{
+        background: {HEX_CARD_BG};
+        border: 1px solid {HEX_CARD_BORDER};
+        border-top: 2.5px solid {HEX_TEAL};
+        border-radius: 10px;
+        padding: 9px 14px 7px 14px;
+        margin-top: 9px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }}
+    .connect-card .connect-h3 {{
+        margin: 0 0 4px 0;
+    }}
+    .connect-card .body-p {{
+        margin: 0 0 5px 0;
+    }}
+    .connect-card .styled-ul {{
+        margin: 4px 0 2px 0;
+    }}
+    .connect-card .styled-ul li {{
+        margin-bottom: 4px;
     }}
     .section-h2 {{
         margin: 0;
@@ -1360,7 +1453,7 @@ def build_guide_html(
     .studio-showcase-img {{
         display: block;
         width: 100%;
-        max-height: 295px;
+        max-height: 250px;
         height: auto;
         object-fit: contain;
         border-radius: 6px;

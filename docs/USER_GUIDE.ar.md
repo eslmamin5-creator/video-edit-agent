@@ -26,10 +26,6 @@ https://github.com/eslmamin5-creator/video-edit-agent.git
 
 > **خصوصية تامة وصفر مفاتيح إلزامية:** يعمل المسار الكامل محلياً على جهازك مجاناً 100% بدون أي مفتاح API. وإذا رغبت لاحقاً في تفعيل إضافات سحابية اختيارية (`GEMINI_API_KEY` أو `ELEVENLABS_API_KEY`)، يلتقطها الوكيل تلقائياً كتحسين إضافي دون أن تتوقف أي ميزة أساسية على وجودها.
 
-| 🔴 قبل (Before) — رحلة المونتاج التقليدية | 🟢 بعد (After) — صوّر · أرسل · استلم في V1.0 |
-|---|---|
-| ![قبل — التسجيل الخام من الكاميرا](assets/d12/shot_01_before.jpg) تنقّل مرهق بين برامج القص، مواقع تفريغ النص، ومكتبات الصوت مع إعدادات تقنية معقدة واشتراكات متفرقة. | ![بعد — مخرج استوديو V1.0 من مجلد واحد](assets/d12/shot_02_after.jpg) تضع ملف الفيديو الخام في مجلد وتكتب: **«نظّف الفيديو ده واعمل مونتاج إبداعي»** على Windows أو Mac أو Linux. |
-
 ---
 
 ## المحطة 2: تنظيف السكتات والكابشن الذكي مع حماية اللهجة
@@ -115,38 +111,4 @@ https://github.com/eslmamin5-creator/video-edit-agent.git
 - **LinkedIn:** [linkedin.com/in/eslam-amin-999621344](https://www.linkedin.com/in/eslam-amin-999621344/)
 - **GitHub:** [github.com/eslmamin5-creator/video-edit-agent](https://github.com/eslmamin5-creator/video-edit-agent)
 - **الواجهات السريعة:** [الواجهة العربية](../README.ar.md) · [English Storefront](../README.md) · [Quick Start](QUICK_START.md) · [English User Guide](USER_GUIDE.md)
-
----
-
-## الملحق التقني المختصر (للمطورين والمستخدمين المتقدمين)
-
-### 1. التثبيت اليدوي عبر سطر الأوامر (بديل لمسار Claude Code)
-
-```bash
-git clone https://github.com/eslmamin5-creator/video-edit-agent.git
-cd video-edit-agent
-python -m pip install -e .
-videoedit setup --profile full-local
-videoedit doctor
-```
-
-على Windows عبر PowerShell مباشرة (بدون WSL): استبدل السطر الثالث بـ `py -3.11 -m pip install -e .`.
-
-### 2. مفاتيح التحسين السحابي الاختيارية
-
-تُقرأ المفاتيح الاختيارية (`GEMINI_API_KEY` و `ELEVENLABS_API_KEY`) من ملف `.env` محلي أو من متغيرات البيئة فقط، ولا تُطبع أو تُسجَّل في أي مخرجات، ويعمل النظام كاملاً بدونها.
-
-### 3. مرجع أوامر `videoedit` المختصر
-
-| الأمر | الوظيفة |
-|---|---|
-| `videoedit open [folder]` / `videoedit status` | فحص مجلد المشروع وعرض الحالة الحالية والخطوة التالية |
-| `videoedit check` / `videoedit doctor` | التحقق من جاهزية الأدوات المحلية (`FFmpeg`, `Faster-Whisper`, `Node`, `Remotion`) |
-| `videoedit edit <video> [--scope surgical\|content\|creative]` | تعديل الفيديو المصوّر: قص نظيف، كابشن متزامن، أو إخراج إبداعي كامل |
-| `videoedit studio preview <video> --open` | فتح المعاينة التفاعلية الحية في المتصفح (`Remotion Studio`) |
-| `videoedit review summary\|moments <video>` | عرض حالة مراجعة الكابشن والمشاهد الإبداعية في المحادثة |
-| `videoedit caption` / `videoedit moment` / `videoedit full-review` | بوابات مراجعة وتعديل الكابشن والمشاهد واعتماد التصدير النهائي `edit/final.mp4` |
-| `videoedit brand init\|validate <name>` | إنشاء أو فحص مجلد هوية براند تحت `brands/<name>/` |
-| `videoedit undo <video>` | التراجع الفوري خطوة للخلف مع الحفاظ التام على الملف الأصلي |
-| `videoedit create <script>` *(Experimental)* | أمر تجريبي لتحويل سكربت نصي مكتوب إلى مسودة فيديو |
-| `videoedit assemble <scenes_dir> --rough\|--finish` *(Experimental)* | أمر تجريبي لتجميع عدة مقاطع مصوّرة في ملف فيديو واحد |
+- **للمطورين:** للتثبيت اليدوي ومرجع أوامر CLI الكامل راجع [docs/QUICK_START.md على GitHub](https://github.com/eslmamin5-creator/video-edit-agent/blob/main/docs/QUICK_START.md)

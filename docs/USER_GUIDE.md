@@ -27,10 +27,6 @@ and confirm as soon as the studio is ready to use.
 
 > **100% Local Privacy & Zero Required API Keys:** Every core editing and creative feature runs locally on your machine for free without any API key. If you ever choose to add optional cloud keys (`GEMINI_API_KEY` or `ELEVENLABS_API_KEY`) later, the agent picks them up seamlessly as bonus enhancements — never as a gate.
 
-| 🔴 Before — Traditional Editing Friction | 🟢 After — Shoot · Send · Receive in V1.0 |
-|---|---|
-| ![Before — Raw Camera Take](assets/d12/shot_01_before.jpg) Juggling timeline software, separate captioning apps, font packs, and cloud subscriptions before publishing a single short video. | ![After — Studio-Directed V1.0 Output](assets/d12/shot_02_after.jpg) Drop your raw video into a folder on Windows, Mac, or Linux and type: **"Clean up this take and build a dynamic branded edit."** |
-
 ---
 
 ## Station 2: Smart Pause Cleanup & Dialect-True Captions
@@ -116,38 +112,4 @@ and confirm as soon as the studio is ready to use.
 - **LinkedIn:** [linkedin.com/in/eslam-amin-999621344](https://www.linkedin.com/in/eslam-amin-999621344/)
 - **GitHub:** [github.com/eslmamin5-creator/video-edit-agent](https://github.com/eslmamin5-creator/video-edit-agent)
 - **Quick Links:** [English Storefront](../README.md) · [الواجهة العربية](../README.ar.md) · [Quick Start](QUICK_START.md) · [دليل المستخدم بالعربية](USER_GUIDE.ar.md)
-
----
-
-## Concise Technical Appendix (For Developers & Power Users)
-
-### 1. Manual CLI Installation from Source (Alternative to Claude Code Setup)
-
-```bash
-git clone https://github.com/eslmamin5-creator/video-edit-agent.git
-cd video-edit-agent
-python -m pip install -e .
-videoedit setup --profile full-local
-videoedit doctor
-```
-
-On Windows PowerShell (no WSL needed): replace line 3 with `py -3.11 -m pip install -e .`.
-
-### 2. Optional Cloud Enhancement Keys
-
-Optional environment variables (`GEMINI_API_KEY` and `ELEVENLABS_API_KEY`) are read locally from `.env` or your shell environment only, are never logged or printed by any command, and are never required for the local pipeline.
-
-### 3. Concise `videoedit` CLI Reference
-
-| Command | Purpose |
-|---|---|
-| `videoedit open [folder]` / `videoedit status` | Inspect a project folder read-only and display current state and next step |
-| `videoedit check` / `videoedit doctor` | Verify local readiness (`FFmpeg`, `Faster-Whisper`, `Node`, `Remotion`) |
-| `videoedit edit <video> [--scope surgical\|content\|creative]` | Edit filmed footage: clean cuts, synced captions, or full creative direction |
-| `videoedit studio preview <video> --open` | Launch the live interactive browser preview (`Remotion Studio`) |
-| `videoedit review summary\|moments <video>` | View caption and creative moment approval status in chat |
-| `videoedit caption` / `videoedit moment` / `videoedit full-review` | Human review gates for captions, scenes, and validated `edit/final.mp4` export |
-| `videoedit brand init\|validate <name>` | Scaffold or validate a Brand Profile folder under `brands/<name>/` |
-| `videoedit undo <video>` | Step back one edit immediately while keeping the original source file untouched |
-| `videoedit create <script>` *(Experimental)* | Experimental CLI workflow for turning a written script into a draft video |
-| `videoedit assemble <scenes_dir> --rough\|--finish` *(Experimental)* | Experimental CLI workflow for joining multiple pre-shot clips into one video |
+- **For Developers:** For manual CLI installation and the full command reference, see [docs/QUICK_START.md on GitHub](https://github.com/eslmamin5-creator/video-edit-agent/blob/main/docs/QUICK_START.md)
