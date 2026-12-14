@@ -89,7 +89,8 @@ https://github.com/eslmamin5-creator/video-edit-agent.git
 
 ---
 
-## الملحق التقني المختصر (للمطورين والمستخدمين المتقدمين)
+<details>
+<summary><strong>للمطورين: التثبيت اليدوي ومرجع أوامر CLI المختصر</strong></summary>
 
 ### التثبيت اليدوي من المصدر
 
@@ -115,9 +116,9 @@ videoedit doctor
 | `videoedit caption` / `videoedit moment` / `videoedit full-review` | بوابات مراجعة وتعديل الكابشن والمشاهد واعتماد التصدير النهائي `edit/final.mp4` |
 | `videoedit brand init\|validate <name>` | إنشاء أو فحص مجلد هوية براند قابل لإعادة الاستخدام تحت `brands/<name>/` |
 | `videoedit undo <video>` | التراجع خطوة للخلف مع بقاء ملف الفيديو الأصلي آمناً دون مساس |
-| `videoedit create <script>` *(Experimental)* | أمر CLI تجريبي لتحويل سكربت نصي مكتوب إلى مسودة فيديو |
-| `videoedit assemble <scenes_dir> --rough\|--finish` *(Experimental)* | أمر CLI تجريبي لتجميع عدة مقاطع مصوّرة في ملف فيديو واحد |
 
-## نسب الفضل والترخيص
+</details>
 
-مستوحى من — وليس مبنياً على — [majedphotos/video-ad-editor](https://github.com/majedphotos/video-ad-editor) و [browser-use/video-use](https://github.com/browser-use/video-use) — راجع [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). مرخّص بموجب رخصة MIT — راجع [LICENSE](LICENSE).
+---
+
+مرخّص بموجب رخصة MIT — راجع [LICENSE](LICENSE) و[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -90,7 +90,8 @@ Every core workflow runs **100% free and locally on your machine** (local speech
 
 ---
 
-## Technical Appendix (Developers & Power Users)
+<details>
+<summary><strong>For Developers: Manual CLI Installation & Command Reference</strong></summary>
 
 ### Manual Source Installation
 
@@ -116,9 +117,9 @@ videoedit doctor
 | `videoedit caption` / `videoedit moment` / `videoedit full-review` | Human review gates for captions, scenes, and validated `edit/final.mp4` export |
 | `videoedit brand init\|validate <name>` | Create or validate a reusable Brand Profile under `brands/<name>/` |
 | `videoedit undo <video>` | Step back to the previous edit state while keeping the original source untouched |
-| `videoedit create <script>` *(Experimental)* | Experimental CLI command for turning a written script into a draft video |
-| `videoedit assemble <scenes_dir> --rough\|--finish` *(Experimental)* | Experimental CLI command for joining multiple pre-shot clips into one video |
 
-## Attribution & License
+</details>
 
-Inspired by, not forked from, [majedphotos/video-ad-editor](https://github.com/majedphotos/video-ad-editor) and [browser-use/video-use](https://github.com/browser-use/video-use) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Licensed under MIT — see [LICENSE](LICENSE).
+---
+
+Licensed under the MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
