@@ -133,7 +133,11 @@ def _edge_density(frames: list[np.ndarray]) -> tuple[float, float, float]:
 def _face_side(frames: list[np.ndarray]) -> str | None:
     import cv2
 
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    haarcascades = getattr(getattr(cv2, "data", None), "haarcascades", None)
+    if cascade_cls is None or not haarcascades:
+        return None
+    cascade = cascade_cls(haarcascades + "haarcascade_frontalface_default.xml")
     xs: list[float] = []
     for fr in frames:
         gray = cv2.cvtColor(fr, cv2.COLOR_RGB2GRAY)

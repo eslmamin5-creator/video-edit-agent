@@ -288,12 +288,13 @@ def test_19_second_video_uses_the_generic_pipeline_only():
     src = inspect.getsource(cli.edit)
     assert "run_pipeline(" in src and "pinned_headline" not in src and "transcript_override" not in src
     assert "pinned_headline" not in inspect.getsource(cli._plan_again)
-    result = CliRunner().invoke(cli.app, ["edit", "--help"])
+    result = CliRunner().invoke(cli.app, ["edit", "--help"], env={"NO_COLOR": "1", "TERM": "dumb"})
     assert result.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.output)
     for word in ("--profile", "--brand", "--yes"):
-        assert word in result.output
+        assert word in plain
     for hidden in ("--no-broll", "--logo-mode", "transcript_review.json", "caption_preview.json"):
-        assert hidden not in result.output
+        assert hidden not in plain
 
 
 # 20

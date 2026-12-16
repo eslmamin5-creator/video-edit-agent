@@ -93,8 +93,12 @@ def test_migration_is_idempotent_and_restorable(tmp_path, root):
     cdir, ws = _project(tmp_path)
     sr.migrate_workspace(ws, cdir)
     assert sr.migrate_workspace(ws, cdir).previous == "shared"
-    # restore: drop the junction (target untouched), move the backup back
-    os.rmdir(ws / "node_modules")
+    # restore: drop the junction/symlink (target untouched), move the backup back
+    link = ws / "node_modules"
+    if link.is_symlink():
+        os.unlink(link)
+    else:
+        os.rmdir(link)
     os.rename(cdir / sr.BACKUP_NAME / "node_modules", ws / "node_modules")
     assert (ws / "node_modules" / "keep.txt").read_text() == "precious"
     assert sr.node_modules_of(sr.toolchain_for(ws)).is_dir()  # shared runtime was never harmed

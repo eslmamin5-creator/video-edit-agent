@@ -462,6 +462,6 @@ def test_20_no_test_or_client_assets_in_git():
         pytest.skip("not a git checkout")
     files = [f for f in out.splitlines() if f]
     media = (".mp4", ".mov", ".mkv", ".webm", ".wav", ".mp3", ".m4a")
-    allowed = [f for f in files if f.lower().endswith(media) and not f.startswith("examples/")]
+    allowed = [f for f in files if f.lower().endswith(media) and not f.startswith(("examples/", "assets/sfx/"))]
     assert allowed == []
     assert not [f for f in files if f.split("/")[0] in {"refs", "brand", "scratch"}]

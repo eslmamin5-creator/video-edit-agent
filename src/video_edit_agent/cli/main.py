@@ -203,11 +203,11 @@ def _print_identity(ident, *, full: bool = False) -> None:
 
     if full:
         for line in runtime_identity.format_report(ident):
-            console.print(line)
+            console.print(line, markup=False)
     else:
-        console.print(f"[dim]{ident.header()}[/dim]")
+        console.print(ident.header(), style="dim", markup=False)
     if ident.mismatch:
-        console.print(f"[bold red]WARNING: {ident.mismatch}[/bold red]")
+        console.print(f"WARNING: {ident.mismatch}", style="bold red", markup=False)
 
 
 _NEED_KIND = {

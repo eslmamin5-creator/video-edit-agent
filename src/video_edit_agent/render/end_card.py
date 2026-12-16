@@ -73,8 +73,8 @@ def _build_cmd(spec: CardSpec, workdir: Path) -> tuple[list[str], str]:
         logo = f"[1:v]format=rgba,scale={logo_w}:-2,fade=t=in:st=0.1:d={ramp:.3f}:alpha=1[logo]"
     else:  # subtle: opacity reveal plus a small scale settle (94% -> 100%)
         logo = (
-            f"[1:v]format=rgba,scale=w='2*trunc({logo_w}*(0.94+0.06*min(t/{ramp:.3f},1))/2)':h=-2:eval=frame,"
-            f"fade=t=in:st=0.1:d={ramp:.3f}:alpha=1[logo]"
+            f"[1:v]format=rgba,fade=t=in:st=0.1:d={ramp:.3f}:alpha=1,"
+            f"scale=w='2*trunc({logo_w}*(0.94+0.06*min(t/{ramp:.3f},1))/2)':h=-2:eval=frame[logo]"
         )
     graph = [logo, "[0:v][logo]overlay=x=(W-w)/2:y=(H-h)/2:format=auto[c1]"]
     last = "c1"
