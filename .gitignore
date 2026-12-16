@@ -76,3 +76,6 @@ Thumbs.db
 VISION.md
 docs/VISION.md
 
+# Local Codex CLI tooling state (not project content)
+.codex/
+
