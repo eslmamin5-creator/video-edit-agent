@@ -29,23 +29,22 @@ Talk to it in everyday **Arabic or English**. Drop a raw recording into a folder
 
 ---
 
-## Start in 60 Seconds (Zero Coding · Zero API Keys)
+## Simple One-Time Setup (Zero Coding · Zero API Keys)
 
-1. Open **Claude Code** on your **Windows, Mac, or Linux** computer.
-2. Copy and send this single setup message:
+*Initial one-time setup typically takes **~15–25 minutes** depending on your internet speed (downloading the rendering libraries, local speech model, and dependencies once). After that, starting new video projects is much faster without reinstalling.*
+
+1. Make sure **Claude Code** is installed on your **Windows, Mac, or Linux** computer, open it, and send this short message:
 
 ```text
-Install and set up Video Edit Agent on my machine from:
-https://github.com/eslmamin5-creator/video-edit-agent.git
-
-Use the recommended setup from the repository. Check my system and ask me
-before installing any missing system-level tool (Python, Node.js, or FFmpeg),
-and confirm as soon as the studio is ready to use.
+Install this project: https://github.com/eslmamin5-creator/video-edit-agent.git
 ```
 
-3. Once Claude reports ready, drop your raw video into a folder and ask in your own words:
-   - *"Clean up this video: remove pauses and failed retakes, and add Arabic captions keeping my exact spoken dialect."*
-   - *"Edit this video in the spirit of my reference clip with my brand colors, bold keywords behind me, and 3D-depth cards — then open the live browser preview."*
+   - The agent inspects your machine first and asks for **one consolidated approval (Single Batch Approval)** covering any missing prerequisites and your preferred install drive/folder (e.g., `D:\Projects\video-edit-agent` or `C:\Projects\video-edit-agent` — an English path without spaces; default caches for `pip`/`npm`/speech model usually stay on `C:\` unless changed manually).
+   - **After setup finishes:** if any system tool (`Python`, `FFmpeg`, or `Node.js`) was newly installed, close your terminal or Claude Desktop completely and reopen it to refresh `PATH`, then open a new chat inside the project folder. If those tools were already installed, simply open a new chat inside the project folder directly.
+
+2. **Drop your video in the project folder and tell it:** *"Edit this video for me."*
+   - **Optional reference video:** Place a reference video in `refs/` or alongside your video so the agent draws inspiration from its overall vibe and pacing while staying faithful to your brand identity (with optional deeper video analysis via `GEMINI_API_KEY`).
+   - **Clear review gates before final export:** If your request is broad, the agent first confirms the scope (clean cut + captions vs. creative edit). In the creative path, it asks **2–4 quick discovery questions**, lets you review the transcript, captions, and **two options for the large words behind the speaker** right in chat, and opens the **live browser preview** (`Remotion Studio`) so you can approve before exporting `edit/final.mp4`.
 
 ---
 
@@ -58,7 +57,7 @@ Cuts silences, stumbles, and failed retakes automatically while keeping your ori
 High-end speaker isolation works locally on **both Windows and Mac** (not exclusive to Mac devices) as well as Linux. Anchor Arabic keywords automatically stretch with **Smart Arabic Kashida (`ـ`, e.g., `مـــونتاج`)** at optimal upper-head height behind your shoulders inside your real room, while bottom captions stay crisp and clean.
 
 ### 3. A Reference-Led Creative Director (Never Cookie-Cutter Templates)
-Drop a reference video whose energy you admire alongside your logo and brand palette. Instead of forcing recycled presets, the agent analyzes your reference's rhythm and framing to design custom scenes with **3D-depth animated cards and typography** — and if you don't have custom Arabic fonts or a sound-effects library, it supplies licensed Arabic fonts, stages fitting sound cues, and balances voice clarity automatically.
+Optional: place a reference video in `refs/` or alongside your video with your logo and brand palette. Instead of forcing recycled presets, the agent draws inspiration from your reference's overall vibe and pacing while staying faithful to your own brand identity to design custom scenes with **3D-depth animated cards and typography** (with optional deeper video analysis via `GEMINI_API_KEY`) — and if you don't have custom Arabic fonts or a sound-effects library, it supplies licensed Arabic fonts, stages fitting sound cues, and balances voice clarity automatically.
 
 ### 4. You Are the Director (Live Browser Preview)
 No blind 20-minute renders. Before exporting any final file, the agent opens **Remotion Studio** live in your browser so you can scrub frame-by-frame and tweak any second in plain language (*"At 0:06 raise the word behind me slightly"*). Your final `edit/final.mp4` exports only after your explicit approval.

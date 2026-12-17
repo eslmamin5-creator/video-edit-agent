@@ -7,26 +7,26 @@
 
 ## 1. Fastest Start for Creators (Inside Claude Code — Zero CLI Needed)
 
-1. **One-time 60-second setup:** Open **Claude Code** on Windows, Mac, or Linux and send:
+1. **One-time setup (~15–25 minutes depending on internet speed):** Make sure **Claude Code** is installed on Windows, Mac, or Linux, open it, and send one short message:
 
 ```text
-Install and set up Video Edit Agent on my machine from:
-https://github.com/eslmamin5-creator/video-edit-agent.git
-
-Use the recommended setup from the repository. Check my system and ask me
-before installing any missing system-level tool (Python, Node.js, or FFmpeg),
-and confirm as soon as the studio is ready to use.
+Install this project: https://github.com/eslmamin5-creator/video-edit-agent.git
 ```
 
-2. **Drop your raw video into a folder** (optional: drop a reference video in `refs/` and your logo/colors in `brand/`. Don't have custom Arabic fonts or SFX? The agent supplies licensed Arabic fonts and balanced sound effects automatically).
-3. **Ask in plain Arabic or English:**
-   - **Clean Cut + Verbatim Dialect Captions:**
-     `نظّف الفيديو ده من السكتات والإعادات، وحط كابشن عربي يحافظ على لهجتي زي ما هي.`
-     *"Clean up pauses and failed retakes, and add synchronized captions keeping my exact spoken dialect."*
-   - **Full Reference-Led Creative Studio Edit (Behind-Subject + 3D-Depth Cards):**
-     `اعمل مونتاج إبداعي للفيديو ده بنفس روح الريفرنس وبهوية البراند، ضيف الكلمات المهمة ورايا وبطاقات 3D متحركة، وافتح لي المعاينة في المتصفح.`
-     *"Create a branded edit matching my reference video's rhythm, place stretched keywords behind me with 3D-depth cards, and open the live browser preview before exporting."*
-4. **Preview & Direct Live:** Scrub the interactive `Remotion Studio` preview in your browser, tweak any second or delete any sentence by its number in chat, and approve to export `edit/final.mp4` (your original video is never modified).
+*(Arabic: `سطبلي المشروع ده: https://github.com/eslmamin5-creator/video-edit-agent.git`)*
+
+   - The agent inspects your machine first and asks **one consolidated approval (Single Batch Approval)** covering any missing prerequisites and your preferred install drive/folder (`C:` or `D:`, English path without spaces — noting that default `pip`/`npm`/speech-model caches usually stay on `C:` unless changed manually).
+   - This one-time setup downloads the rendering libraries, local speech model, and dependencies once; starting new video projects afterward is much faster without reinstalling.
+   - **After setup finishes:** If any system tool (`Python`, `FFmpeg`, or `Node.js`) was newly installed, close your terminal or Claude Desktop completely and reopen it so `PATH` refreshes, then open a new chat inside the project folder. If those tools were already installed, just open a new chat inside the project folder directly.
+
+2. **Drop your video in the project folder and tell it:**
+   - Arabic: حط الفيديو في فولدر المشروع وقوله: `اعملي مونتاج للفيديو ده`
+   - English: *"Edit this video for me."*
+   - **Optional reference video:** Place a reference video in `refs/` or alongside your video so the agent draws inspiration from its overall vibe and pacing while staying faithful to your brand identity (with optional deeper video analysis via `GEMINI_API_KEY`). You can also add your logo/colors in `brand/` (if you don't have custom Arabic fonts or SFX, the agent supplies licensed Arabic fonts and balanced sound effects automatically).
+
+3. **Review gates before final export:**
+   - If your request is broad/ambiguous, the agent asks a quick scope question (clean cut + captions vs. full creative edit).
+   - In the creative path, it walks you through: **(1) 2–4 quick discovery questions**, **(2) transcript, captions, and two options for the large Behind-Subject words** right in chat (keeping your spoken Arabic dialect verbatim, with sentence-number editing/deletion), and **(3) the live interactive browser preview (`Remotion Studio`)** before exporting `edit/final.mp4` (your original video is never modified).
 
 ---
 

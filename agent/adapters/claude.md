@@ -38,6 +38,32 @@ below is additive, not a replacement.
   outside the staged workspace and the shared runtime (`shared_remotion`), and
   no custom Python render scripts (`render_script.py`, OpenCV, MoviePy, Pillow).
 
+## Safe First-Time Installation (Mandatory)
+
+When a user asks to install or set up this repository for the first time
+(including short prompts like `"سطبلي المشروع ده [رابط الريبو]"` or
+`"Install this project: [repo URL]"`):
+
+1. **Inspect first:** Check the machine and present one unified list of all
+   missing prerequisites (`Python >= 3.10`, `FFmpeg`, `Node.js LTS`,
+   `Chrome`/`Edge`, and note that the local ASR model and shared `Remotion`
+   runtime are downloaded later on demand).
+2. **Single Batch Approval:** Ask **one consolidated question** covering:
+   (1) approval to install all missing prerequisites, and (2) the preferred
+   install path/drive (e.g. `D:\Projects\video-edit-agent` or
+   `C:\Projects\video-edit-agent` — an English path with no spaces), with a
+   brief note that some default caches (`pip`/`npm`/speech model) usually stay
+   on `C:\` unless changed manually. Wait for the user's approval before
+   installing or cloning.
+3. **Clear post-install handoff:**
+   - If any system tool (`Python`, `FFmpeg`, or `Node.js`) was installed: tell
+     the user to close the terminal or Claude Desktop app completely and reopen
+     it to refresh `PATH`, then open a new conversation inside the project
+     folder.
+   - If all system tools were already installed: tell the user to open a new
+     conversation inside the project folder directly so the project
+     instructions and hooks load cleanly.
+
 ## Hard Creative Guardrails (`--scope creative`)
 
 1. **No Custom Render Scripts:** It is strictly forbidden to write

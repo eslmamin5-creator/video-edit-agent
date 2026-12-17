@@ -8,22 +8,20 @@ You just filmed a strong talking-head video or ad for your business… and then 
 
 ---
 
-## Station 1: Shoot · Send · Receive (Start in 60 Seconds)
+## Station 1: Shoot · Send · Receive (Simple One-Time Setup)
 
 - **The Problem:** Most AI video tools either lock you into recurring cloud subscriptions where you upload raw takes to third-party servers, or demand developer skills, terminal debugging, and paid API keys before you cut a single second.
-- **The Solution in One Sentence:** Paste one ready-to-copy message into **Claude Code**, and the agent automatically sets up its private editing studio on your computer — zero coding experience and zero API keys required.
-- **The Result:** Within minutes, your studio runs locally on **Windows, Mac, and Linux**; you drop your raw recording into a folder, describe what you want in everyday words, and edit privately while your original footage stays completely untouched.
+- **The Solution in One Sentence:** Send one short message inside **Claude Code**, and the agent inspects your machine, asks for one consolidated approval (including your preferred drive `C:` or `D:`), and prepares your private editing studio locally — zero coding experience and zero API keys required.
+- **The Result:** After a realistic one-time setup (**~15–25 minutes** depending on your internet speed to download the rendering runtime, local speech model, and dependencies), every new video project starts much faster without reinstalling, while your original footage stays completely untouched on **Windows, Mac, and Linux**.
 
-### One-Step Setup Prompt (Copy & Send Inside Claude Code Once)
+### Short Setup Prompt (Inside Claude Code — One-Time Setup)
 
 ```text
-Install and set up Video Edit Agent on my machine from:
-https://github.com/eslmamin5-creator/video-edit-agent.git
-
-Use the recommended setup from the repository. Check my system and ask me
-before installing any missing system-level tool (Python, Node.js, or FFmpeg),
-and confirm as soon as the studio is ready to use.
+Install this project: https://github.com/eslmamin5-creator/video-edit-agent.git
 ```
+
+- **How safe setup works:** Make sure **Claude Code** is installed. The agent checks your machine first and asks **one consolidated question (Single Batch Approval)** covering all missing prerequisites and your preferred install path/drive (`C:` or `D:`, English path without spaces — note that default `pip`/`npm`/speech-model caches usually remain on `C:` unless changed manually).
+- **After installation finishes:** If any system tool (`Python`, `FFmpeg`, or `Node.js`) was newly installed, close your terminal or Claude Desktop completely and reopen it to refresh `PATH`, then start a new chat inside the project folder. If those tools were already installed, simply start a new chat inside the project folder directly.
 
 > **100% Local Privacy & Zero Required API Keys:** Every core editing and creative feature runs locally on your machine for free without any API key. If you ever choose to add optional cloud keys (`GEMINI_API_KEY` or `ELEVENLABS_API_KEY`) later, the agent picks them up seamlessly as bonus enhancements — never as a gate.
 
@@ -60,7 +58,7 @@ and confirm as soon as the studio is ready to use.
 ## Station 4: A Reference-Led Creative Director (Not Cookie-Cutter Templates)
 
 - **The Problem:** Pre-packaged templates give themselves away in the first two seconds — identical animations, recycled layouts, and zero awareness of your message or brand personality.
-- **The Solution in One Sentence:** Drop a reference video whose energy you love alongside your brand assets, and the agent studies its rhythm and framing to craft custom scenes featuring **animated cards and typography with 3D spatial depth** — automatically supplying Arabic fonts, sound effects, and balanced voice clarity even if you only bring raw footage.
+- **The Solution in One Sentence:** Optional: place a reference video in `refs/` or alongside your footage with your brand assets so the agent draws inspiration from its overall vibe and pacing while staying faithful to your own brand identity (with optional deeper video analysis via `GEMINI_API_KEY`) to craft custom scenes featuring **animated cards and typography with 3D spatial depth** — automatically supplying Arabic fonts, sound effects, and balanced voice clarity even if you only bring raw footage.
 - **The Result:** Bespoke visual direction shaped around your brand colors, logo, and story — complete with 3D-depth motion cards, licensed Arabic typography, and purposeful sound accents mixed so your voice always leads clearly.
 
 > **Don't have custom fonts or a sound-effects pack?** Just drop in your raw video. The agent automatically selects open-licensed Arabic fonts, stages fitting sound effects, and verifies voice clarity — or immediately adopts your own brand fonts, logos, colors, and SFX whenever you include them in the folder.
@@ -98,11 +96,9 @@ and confirm as soon as the studio is ready to use.
 
 ## Start Today in 3 Steps
 
-1. **Set up your studio in 60 seconds:** Open **Claude Code** and send the one-step setup message from Station 1 once.
-2. **Drop your footage & ask in your own words:** Put your raw video inside a folder (optionally add a reference clip in `refs/` or your logo and colors in `brand/`), then tell Claude what you want:
-   - *"Clean up the video in this folder: remove pauses and failed retakes, and add synchronized Arabic captions keeping my exact spoken dialect."*
-   - *"Create a branded edit for this video matching my reference clip's rhythm, place key headline words behind me with 3D-depth motion cards, and open the live browser preview before exporting."*
-3. **Preview, tweak, and publish:** Scrub the live browser preview, fine-tune any second with a plain sentence, and approve to receive your finished `edit/final.mp4`.
+1. **Set up your studio once (~15–25 minutes depending on internet speed):** Open **Claude Code** and send `Install this project: https://github.com/eslmamin5-creator/video-edit-agent.git` once, approve the single batch setup prompt (including your `C:` or `D:` install folder), and reopen a new chat inside the project folder (restarting the terminal / Claude Desktop first if Python, FFmpeg, or Node.js was newly installed). Every new project after that starts much faster without reinstalling.
+2. **Drop your video in the project folder and say:** *"Edit this video for me."* Optional: place a reference video in `refs/` or alongside your video so the agent draws inspiration from its overall vibe and pacing while staying faithful to your brand identity (with optional deeper video analysis via `GEMINI_API_KEY`), and add your logo/colors in `brand/`.
+3. **Walk through clear review gates and export:** If your request is broad, the agent confirms the scope first. In the creative path, you answer **2–4 quick discovery questions**, review the transcript, captions, and **two options for the large words behind the speaker** right in chat, then scrub the **live browser preview** (`Remotion Studio`) and approve before exporting `edit/final.mp4`.
 
 > *This is Version 1.0 — all-new capabilities are on the way. Follow along for upcoming updates.*
 

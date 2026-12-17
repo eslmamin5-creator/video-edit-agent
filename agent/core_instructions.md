@@ -69,6 +69,35 @@ free and offline** without either key). **Never** include API key hints or
 mention `GEMINI_API_KEY` / `ELEVENLABS_API_KEY` inside error messages, guard
 rejections, or routine workflow replies.
 
+## Safe first-time installation (mandatory)
+
+Whenever a user asks to install or set up this repository for the first time —
+including short prompts such as `"سطبلي المشروع ده [رابط الريبو]"` or
+`"Install this project: [repo URL]"` — follow this exact sequence without
+requiring a long prompt from the user:
+
+1. **Inspect first and show one unified list:** Check the machine before
+   installing anything and report a single unified list of all missing
+   prerequisites: `Python >= 3.10`, `FFmpeg`, `Node.js LTS`, and a local
+   Chromium browser (`Chrome` or `Edge`), while briefly noting that the local
+   speech (ASR) model and shared `Remotion` runtime are downloaded later on
+   demand with approval.
+2. **Single Batch Approval:** Ask **one consolidated question** covering both:
+   (1) approval to install all missing prerequisites, and (2) the user's
+   preferred install path/drive (e.g. `D:\Projects\video-edit-agent` or
+   `C:\Projects\video-edit-agent` — an English path with no spaces). Include a
+   short note that some default caches (`pip`, `npm`, and the local speech
+   model) usually remain on `C:\` unless their paths are changed manually. Wait
+   for the user's answer before installing or cloning.
+3. **Clear post-install handoff:** After installation completes, instruct the
+   user clearly:
+   - **If any system tool (`Python`, `FFmpeg`, or `Node.js`) was installed:**
+     Close the terminal or Claude Desktop app completely and reopen it to
+     refresh `PATH`, then open a new conversation inside the project folder.
+   - **If all system tools were already installed:** Open a new conversation
+     inside the project folder directly so the project instructions and hooks
+     load cleanly.
+
 ## Natural-language workflow routing
 
 There is no NLU/intent-classification code in this repository — routing a
